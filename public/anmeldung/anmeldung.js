@@ -58,9 +58,9 @@ function renderMember(data) {
   currentMember = data;
   const { email, registration, festival } = data;
   setText("#member-email", email, "");
-  setText("#data-dates", festival.dates, "Donnerstag, 29. Juli – Sonntag, 1. August 2027");
+  setText("#data-dates", festival.dates, "Freitag, 30. Juli – Sonntag, 1. August 2027");
   setText("#data-location", festival.location, "Remseder Straße 21, 49196 Bad Laer");
-  setText("#data-location-detail", festival.locationDetail, "Linker Teil der Halle (nördlich) · Party-Location · wetterunabhängig");
+  setText("#data-location-detail", festival.locationDetail, "Linker Teil der Halle (nördlich) · Party-Location");
 
   const privateInfo = $("#data-private-info");
   if (festival.privateInfo) {
@@ -80,7 +80,9 @@ function renderMember(data) {
   }
 
   registrationForm.elements.displayName.value = registration.display_name || "";
-  registrationForm.elements.guestsCount.value = String(registration.guests_count || 1);
+  registrationForm.elements.adults.value = String(registration.adults || 1);
+  registrationForm.elements.children.value = String(registration.children || 0);
+  registrationForm.elements.newsletter.checked = data.newsletter !== false;
   registrationForm.elements.attendance.value = registration.attendance || "noch_offen";
   registrationForm.elements.camping.value = registration.camping || "noch_offen";
   registrationForm.elements.foodPreference.value = registration.food_preference || "noch_offen";
@@ -101,8 +103,47 @@ function renderMember(data) {
     registrationMessage.className = "alert";
     registrationMessage.hidden = false;
   }
+  // Answered already: show the summary first, the form opens on demand.
+  showSummary(registration.attendance !== "noch_offen");
   show("member");
 }
+
+const selectedLabel = (name) => registrationForm.elements[name].selectedOptions[0]?.textContent || "";
+
+function showSummary(visible) {
+  $("#summary-panel").hidden = !visible;
+  $("#registration-panel").hidden = visible;
+  if (!visible) return;
+  const { registration } = currentMember;
+  const coming = registration.attendance === "zugesagt";
+  const rows = [["Teilnahme", selectedLabel("attendance")]];
+  if (coming) {
+    const children = registration.children || 0;
+    rows.push(
+      ["Personen", `${registration.adults} ${registration.adults === 1 ? "Erwachsener" : "Erwachsene"}, ${children} ${children === 1 ? "Kind" : "Kinder"}`],
+      ["Schlafen", selectedLabel("camping")],
+      ["Essen", [selectedLabel("foodPreference"), registration.food_notes].filter(Boolean).join(", ")],
+    );
+  }
+  rows.push(["Newsletter", currentMember.newsletter ? "abonniert" : "abbestellt"]);
+  $("#summary-list").replaceChildren(
+    ...rows.map(([term, value]) => {
+      const row = document.createElement("div");
+      const dt = document.createElement("dt");
+      const dd = document.createElement("dd");
+      dt.textContent = term;
+      dd.textContent = value;
+      row.append(dt, dd);
+      return row;
+    }),
+  );
+  $("#summary-message").hidden = true;
+}
+
+$("#edit-registration").addEventListener("click", () => {
+  showSummary(false);
+  registrationForm.elements.attendance.focus();
+});
 
 function renderPublicContent(content) {
   if (content?.guests_welcome) $("#welcome-title").innerHTML = content.guests_welcome;
@@ -214,7 +255,7 @@ requestCodeForm.addEventListener("submit", async (event) => {
     loginForm.hidden = false;
   } finally {
     requestCodeSubmit.disabled = false;
-    requestCodeSubmit.textContent = "Code per E-Mail senden →";
+    requestCodeSubmit.textContent = "Code senden";
   }
 });
 
@@ -245,7 +286,7 @@ loginForm.addEventListener("submit", async (event) => {
     loginError.hidden = false;
   } finally {
     loginSubmit.disabled = false;
-    loginSubmit.textContent = "Anmelden & weiter →";
+    loginSubmit.textContent = "Anmelden";
   }
 });
 
@@ -254,7 +295,9 @@ registrationForm.addEventListener("submit", async (event) => {
   registrationMessage.hidden = true;
   const payload = {
     displayName: registrationForm.elements.displayName.value.trim(),
-    guestsCount: Number(registrationForm.elements.guestsCount.value || 1),
+    adults: Number(registrationForm.elements.adults.value),
+    children: Number(registrationForm.elements.children.value),
+    newsletter: registrationForm.elements.newsletter.checked,
     attendance: registrationForm.elements.attendance.value,
     camping: registrationForm.elements.camping.value,
     foodPreference: registrationForm.elements.foodPreference.value,
@@ -272,18 +315,12 @@ registrationForm.addEventListener("submit", async (event) => {
       method: "PUT",
       body: JSON.stringify(payload),
     });
-    if (data?.registration && currentMember) {
-      renderMember({ ...currentMember, registration: data.registration });
-    } else {
-      const current = await api("/api/me");
-      renderMember(current);
-    }
-    registrationMessage.textContent =
-      data.registration.attendance === "zugesagt"
-        ? "Gespeichert. Wir freuen uns auf dich!"
-        : "Deine Anmeldung wurde gespeichert.";
-    registrationMessage.className = "alert alert-ok";
-    registrationMessage.hidden = false;
+    renderMember({ ...currentMember, newsletter: payload.newsletter, registration: data.registration });
+    const message = data.registration.attendance === "zugesagt" ? "Gespeichert. Wir freuen uns auf euch!" : "Gespeichert.";
+    const target = data.registration.attendance === "noch_offen" ? registrationMessage : $("#summary-message");
+    target.textContent = message;
+    target.className = "alert alert-ok";
+    target.hidden = false;
   } catch (error) {
     if (error.status === 401) {
       show("login");
@@ -297,7 +334,7 @@ registrationForm.addEventListener("submit", async (event) => {
     }
   } finally {
     button.disabled = false;
-    button.textContent = "Anmeldung speichern";
+    button.textContent = "Speichern";
   }
 });
 

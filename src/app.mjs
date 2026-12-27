@@ -30,6 +30,8 @@ import {
   listInvitations,
   listNewsletterLog,
   listNewsletterRecipients,
+  listSubscribers,
+  setNewsletter,
   listTodos,
   logAudit,
   rateLimitHit,
@@ -63,6 +65,7 @@ import {
   randomCode,
   randomNumericCode,
   randomToken,
+  safeEqual,
   sanitizeText,
   serializeCookie,
   toCsv,
@@ -75,11 +78,11 @@ const OTP_MINUTES = 15;
 const DUMMY_PACKED_CODE = `pbkdf2:${"00".repeat(16)}:${"00".repeat(32)}`;
 
 export const CONTENT_DEFAULTS = {
-  landing_hero: "Camping. Disco. Halle.",
-  landing_camp: "Ob Zelt auf der Wiese, Camper, Wohnwagen oder Schlafplatz in der Halle: Sag uns bei der Anmeldung einfach kurz Bescheid, wie du übernachten möchtest. Die Party-Location ist der linke, nördliche Hallenteil.",
-  landing_disclaimer: "Privates Festival ohne Eintritt – Party-Location ist der linke, nördliche Hallenteil. Einfach per E-Mail-Code anmelden.",
-  guests_welcome: "Willkommen beim Seeten-Festival!",
-  guests_info: "Trag hier ein, ob du dabei bist, wie du übernachten möchtest und was wir beim Essen beachten sollen. Du kannst deine Angaben jederzeit anpassen.",
+  landing_hero: "Ein Wochenende in und vor der Halle. Zelt aufbauen, Musik an, bleiben.",
+  landing_camp: "Auf der Wiese ist Platz für Zelte, Camper und Wohnwagen, in der Halle gibt es Schlafplätze. Wer zu Hause schläft, kommt einfach so vorbei.",
+  landing_disclaimer: "Eine private Feier unter Freunden. Kein Eintritt, kein Ticketverkauf.",
+  guests_welcome: "Schön, dass du da bist.",
+  guests_info: "Kommst du, wie viele seid ihr, wo schlaft ihr und was esst ihr? Du kannst alles später noch ändern.",
 };
 
 export const CONTENT_KEYS = Object.keys(CONTENT_DEFAULTS);
@@ -366,6 +369,24 @@ export async function handleApiRequest(request, env, options = {}) {
     });
   }
 
+  const unsubscribeToken = (id) => hashSessionToken(`newsletter:${id}`, sessionSecret);
+
+  // Link from a newsletter mail. POST only, so mail scanners cannot unsubscribe anyone.
+  if (method === "POST" && pathname === "/api/newsletter/unsubscribe") {
+    if (!requestOriginAllowed(request, allowedOrigins)) {
+      return jsonResponse(403, { error: "Ungültige Herkunft." });
+    }
+    const parsed = await readJson(request);
+    if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
+    const id = String(parsed.body.id || "");
+    if (!safeEqual(String(parsed.body.token || ""), await unsubscribeToken(id)) || !(await findInvitationById(db, id))) {
+      return jsonResponse(400, { error: "Dieser Abmeldelink ist ungültig." });
+    }
+    await setNewsletter(db, id, "off_self", nowMs);
+    await logAudit(db, "newsletter-link", "newsletter_unsubscribed", id, nowMs);
+    return jsonResponse(200, { ok: true });
+  }
+
   // Step 1 of email-code login: send a 6-digit code to the user's email
   if (method === "POST" && pathname === "/api/auth/request-code") {
     if (!requestOriginAllowed(request, allowedOrigins)) {
@@ -543,6 +564,7 @@ export async function handleApiRequest(request, env, options = {}) {
     return jsonResponse(200, {
       authenticated: true,
       email: auth.session.email,
+      newsletter: (await findInvitationById(db, auth.session.invitation_id))?.newsletter === "on",
       registration,
       festival: privateEvent(event),
     });
@@ -580,11 +602,16 @@ export async function handleApiRequest(request, env, options = {}) {
         arrival: parsed.body.arrival,
         departure: parsed.body.departure,
         guests_count: parsed.body.guestsCount,
+        adults: parsed.body.adults,
+        children: parsed.body.children,
         notes: parsed.body.notes,
         privacyAccepted: parsed.body.privacyAccepted === true,
       },
       nowMs,
     );
+    if (typeof parsed.body.newsletter === "boolean") {
+      await setNewsletter(db, auth.session.invitation_id, parsed.body.newsletter ? "on" : "off_self", nowMs);
+    }
     await logAudit(db, auth.session.email, "registration_updated", auth.session.invitation_id, nowMs);
     return jsonResponse(200, { ok: true, registration });
   }
@@ -822,7 +849,12 @@ export async function handleApiRequest(request, env, options = {}) {
       const maxPerCall = provider === "stalwart" ? 12 : 40;
       const batchLimit = Number.isInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, maxPerCall) : maxPerCall;
       const offset = Number.isInteger(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
-      const recipients = allRecipients.slice(offset, offset + batchLimit);
+      const recipients = await Promise.all(
+        allRecipients.slice(offset, offset + batchLimit).map(async (recipient) => ({
+          ...recipient,
+          unsubscribeUrl: `${appOrigin}/abmelden#id=${recipient.invitation_id}&token=${await unsubscribeToken(recipient.invitation_id)}`,
+        })),
+      );
       // Fortsetzungen dürfen nur mit einer Kampagne laufen, die dieser Admin gestartet hat.
       const campaignActorKey = `newsletter-campaign:${campaignId}`;
       if (!isContinuation) {
@@ -889,6 +921,36 @@ export async function handleApiRequest(request, env, options = {}) {
         remaining,
         done: remaining === 0,
       });
+    }
+
+    if (method === "GET" && pathname === "/admin/api/subscribers") {
+      return jsonResponse(200, { subscribers: await listSubscribers(db) });
+    }
+
+    if (method === "POST" && pathname === "/admin/api/subscribers") {
+      const parsed = await readJson(request);
+      if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
+      const email = normalizeEmail(parsed.body.email);
+      if (!isValidEmail(email)) return jsonResponse(400, { error: "Bitte eine gültige E-Mail-Adresse eingeben." });
+      const existing = await findInvitationByEmail(db, email);
+      if (existing?.newsletter === "off_self") {
+        return jsonResponse(409, { error: "Diese Person hat den Newsletter selbst abbestellt." });
+      }
+      if (existing) await setNewsletter(db, existing.id, "on", nowMs);
+      else {
+        await createInvitation(db, { email, name: parsed.body.name, codeHint: "Newsletter", actorEmail: actor }, nowMs);
+      }
+      await logAudit(db, actor, "newsletter_subscriber_added", email, nowMs);
+      return jsonResponse(201, { ok: true });
+    }
+
+    const subscriberMatch = pathname.match(/^\/admin\/api\/subscribers\/([0-9a-f-]+)$/i);
+    if (subscriberMatch && method === "DELETE") {
+      const invitation = await findInvitationById(db, subscriberMatch[1]);
+      if (!invitation) return jsonResponse(404, { error: "Eintrag nicht gefunden." });
+      if (invitation.newsletter === "on") await setNewsletter(db, invitation.id, "off_admin", nowMs);
+      await logAudit(db, actor, "newsletter_subscriber_removed", invitation.id, nowMs);
+      return jsonResponse(200, { ok: true });
     }
 
     if (method === "GET" && pathname === "/admin/api/invitations") {
@@ -994,6 +1056,8 @@ export async function handleApiRequest(request, env, options = {}) {
           arrival: parsed.body.arrival,
           departure: parsed.body.departure,
           guests_count: parsed.body.guestsCount,
+          adults: parsed.body.adults,
+          children: parsed.body.children,
           notes: parsed.body.notes,
           privacyAccepted: false,
         },
@@ -1090,6 +1154,9 @@ export async function handleApiRequest(request, env, options = {}) {
         email: item.email,
         teilnahme: item.attendance || "noch_offen",
         personen: item.guests_count || 1,
+        erwachsene: item.adults || 1,
+        kinder: item.children || 0,
+        newsletter: item.newsletter === "on" ? "ja" : "nein",
         schlafen: item.camping || "noch_offen",
         essen: item.food_preference || "noch_offen",
         allergien_wuensche: item.food_notes || "",

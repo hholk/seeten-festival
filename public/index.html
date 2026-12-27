@@ -3,9 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#103a9e" />
-    <meta name="description" content="Seeten-Festival vom 29. Juli bis 1. August 2027 an der Remseder Straße 21 in Bad Laer: Camping, Disco und wetterfeste Halle für rund 100 Freunde." />
-    <title>Seeten-Festival · 29. Juli – 1. August 2027</title>
+    <meta name="theme-color" content="#14244f" />
+    <meta name="description" content="Private Feier mit Camping und Disco in Bad Laer, 30. Juli bis 1. August 2027." />
+    <title>Seeten-Festival, 30. Juli bis 1. August 2027</title>
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/festival.css" />
     <script type="module" src="/landing.js"></script>
@@ -13,217 +13,78 @@
   <body class="landing">
     <a class="skip-link" href="#main">Zum Inhalt springen</a>
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Seeten-Festival Startseite">
-        <img src="/icon.svg" alt="" width="38" height="38" />
-        <span>Seeten-Festival</span>
-      </a>
-      <nav class="topnav" aria-label="Hauptnavigation">
-        <a href="#location">Halle &amp; Ort</a>
-        <a href="#camping">Camping</a>
-        <a href="#programm">Ablauf</a>
-        <a href="/anmeldung" class="nav-cta">Anmeldung</a>
+      <a class="brand" href="/"><img src="/icon.svg" alt="" width="32" height="32" /><span>Seeten-Festival</span></a>
+      <nav aria-label="Hauptnavigation">
+        <a class="nav-link" href="#ort">Ort</a>
+        <a class="nav-link" href="#schlafen">Schlafen</a>
+        <a class="btn btn-yellow btn-small" href="/anmeldung">Anmelden</a>
       </nav>
     </header>
 
     <main id="main">
-      <section class="hero-poster" aria-labelledby="hero-title">
-        <div class="hero-copy">
-          <p class="eyebrow eyebrow-light">Privates Festival · 29. Juli – 1. August 2027</p>
-          <h1 id="hero-title">SEETEN<br /><span>FESTIVAL</span></h1>
-          <div class="hero-claim rich-copy" id="hero-claim">Camping. Disco. Halle.</div>
-          <p class="hero-desc" id="hero-desc">
-            Vier Tage privates Festival für rund 100 Freunde: Zelten, Musik und der linke, nördliche Hallenteil als wetterfeste Party-Location.
-          </p>
-          <div class="hero-actions">
-            <a class="btn btn-yellow" href="/anmeldung">Per E-Mail-Code anmelden <span aria-hidden="true">→</span></a>
-            <a class="btn btn-outline-light" href="#location">Halle &amp; Ort ansehen</a>
-          </div>
-          <p class="hero-meta" id="registration-status">Donnerstag, 29. Juli – Sonntag, 1. August 2027 · Remseder Straße 21</p>
-        </div>
-        <div class="hero-art">
-          <img src="/assets/hero-disco-camping.svg" alt="Retro-Poster mit Diskokugel, Zelt, Lagerfeuer und Boombox" width="820" height="820" />
-        </div>
-        <div class="marquee" aria-hidden="true">
-          <div class="marquee-track">
-            <span>29. JULI – 1. AUGUST 2027</span><i>✦</i><span>CAMPING</span><i>✦</i><span>DISCO</span><i>✦</i><span>REMSEDER STRASSE 21</span><i>✦</i>
-            <span>29. JULI – 1. AUGUST 2027</span><i>✦</i><span>CAMPING</span><i>✦</i><span>DISCO</span><i>✦</i><span>REMSEDER STRASSE 21</span><i>✦</i>
+      <section class="hero wrap" aria-labelledby="hero-title">
+        <div class="hero-head">
+          <h1 id="hero-title">Seeten<br />Festival</h1>
+          <div class="hero-side">
+            <p class="hero-date" id="event-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</p>
+            <div class="rich-copy hero-claim" id="hero-claim">Ein Wochenende in und vor der Halle. Zelt aufbauen, Musik an, bleiben.</div>
+            <a class="btn btn-yellow" href="/anmeldung">Jetzt zu- oder absagen</a>
+            <p class="hero-status" id="registration-status" hidden></p>
           </div>
         </div>
+        <img class="hero-art" src="/assets/halle-abend.webp" srcset="/assets/halle-abend-800.webp 800w, /assets/halle-abend.webp 1508w" sizes="(max-width: 1180px) 100vw, 1180px" width="1508" height="996" alt="Illustration: die Halle am Abend mit offenem Tor, Diskokugel, Lichterketten, Zelten und Wohnwagen" fetchpriority="high" />
       </section>
 
-      <section class="facts" aria-label="Festivalinformationen">
-        <div class="fact">
-          <span class="fact-icon fact-icon-yellow">01</span>
-          <div><small>Termin</small><strong id="event-dates">Donnerstag, 29. Juli – Sonntag, 1. August 2027</strong></div>
-        </div>
-        <div class="fact">
-          <span class="fact-icon fact-icon-pink">02</span>
-          <div><small>Ort</small><strong id="event-location">Remseder Straße 21, 49196 Bad Laer</strong></div>
-        </div>
-        <div class="fact">
-          <span class="fact-icon fact-icon-mint">03</span>
-          <div><small>Location</small><strong id="event-location-detail">Linker Teil der Halle (nördlich) · Party-Location · wetterunabhängig</strong></div>
-        </div>
-      </section>
-
-      <section class="weekend-banner" aria-labelledby="weekend-title">
-        <div class="weekend-copy">
-          <p class="eyebrow">Save the date</p>
-          <h2 id="weekend-title">Langes Wochenende.<br /><span>Lange Nächte.</span></h2>
-          <p class="weekend-dates">Donnerstag, 29. Juli – Sonntag, 1. August 2027</p>
-          <p>Vier Tage Camping, Disco und gemeinsames Feiern – wir freuen uns auf euch!</p>
-        </div>
-        <div class="weekend-art">
-          <img src="/assets/kalender-langes-wochenende.svg" alt="Zwei Retro-Kalenderblätter für Juli und August 2027 mit markiertem langem Wochenende vom 29. Juli bis 1. August 2027" width="560" height="440" loading="lazy" />
-        </div>
-      </section>
-
-      <section id="location" class="location-section" aria-labelledby="location-title">
-        <div class="location-card">
-          <div class="aerial-frame">
-            <img src="/assets/halle-luftbild.jpg" alt="Luftbild der Halle an der Remseder Straße 21 in Bad Laer mit markiertem linken, nördlichen Hallenteil als Party-Location" width="1040" height="720" loading="lazy" />
-            <div class="aerial-highlight" aria-hidden="true"></div>
-            <span class="aerial-pin">✦ Linker Teil · Party-Location</span>
-            <span class="aerial-caption">Remseder Straße 21 · Bad Laer</span>
-          </div>
-          <div class="location-copy">
-            <p class="eyebrow eyebrow-light">Party-Location · wetterunabhängig</p>
-            <h2 id="location-title">Unser Platz:<br /><span>Linker Hallenteil</span></h2>
-            <p>
-              Wir feiern an der <strong>Remseder Straße 21</strong> in Bad Laer. Unsere <strong>Party-Location</strong> ist der markierte <strong>linke Teil der Halle</strong> – links, wenn man davorsteht, und auf der Karte die nördliche Seite. Überdacht, wetterfest und unser Herzstück für Musik, gemeinsames Essen und lange Nächte.
-            </p>
-            <p>
-              Direkt nebenan ist Platz für Zelte, Camper und entspannte Nachmittage im Grünen.
-            </p>
-            <ul class="location-badges">
-              <li>Party-Location</li>
-              <li>Linker Teil · nördlich</li>
-              <li>Überdacht &amp; wetterfest</li>
-              <li>Privates Fest · kein Eintritt</li>
-            </ul>
-          </div>
-        </div>
-      </section>
-
-      <section id="camping" class="feature-section" aria-labelledby="camping-title">
-        <div class="feature feature-mint">
-          <div class="feature-number">01</div>
-          <p class="eyebrow eyebrow-navy">Draußen oder überdacht</p>
-          <h2 id="camping-title">Camping<br />&amp; Schlafen</h2>
-          <div class="rich-copy feature-copy" id="landing-camp-copy">
-            Ob Zelt auf der Wiese, Camper, Wohnwagen oder Schlafplatz in der Halle: Sag uns bei der Anmeldung einfach kurz Bescheid, wie du übernachten möchtest.
-          </div>
-          <ul class="feature-list">
-            <li>Zelt, Wohnwagen, Camper oder Halle</li>
-            <li>Entspannte Anreise ab Donnerstag, 29. Juli</li>
-            <li>Gemeinsames Frühstück &amp; Verpflegung planbar</li>
-          </ul>
-        </div>
-        <div class="feature feature-pink">
-          <div class="feature-number">02</div>
-          <p class="eyebrow eyebrow-navy">Nachts laut</p>
-          <h2>Disco<br />in der Halle</h2>
-          <p>
-            Boombox an, Diskokugel leuchtet, Bass im Bauch. In unserer Party-Location – dem linken Teil der Halle, links wenn man davorsteht – tanzen wir bis tief in die Nacht, egal ob Sternenhimmel oder Sommerregen.
-          </p>
-          <ul class="feature-list">
-            <li>Musik von Oldschool bis Electro</li>
-            <li>Party-Location im linken, nördlichen Hallenteil</li>
-            <li>Bring deinen Lieblingssong mit</li>
-          </ul>
-        </div>
-      </section>
-
-      <section id="programm" class="how-section" aria-labelledby="how-title">
-        <div class="wrap">
-          <p class="eyebrow">Gemeinsam feiern</p>
-          <h2 id="how-title">So klappt eure Anmeldung.</h2>
-          <div class="steps">
-            <article class="step">
-              <span>1</span>
-              <h3>Code per E-Mail holen</h3>
-              <p>Gebt unter <a href="/anmeldung">/anmeldung</a> eure E-Mail-Adresse ein. Wir schicken euch sofort einen sechsstelligen Code ins Postfach.</p>
-            </article>
-            <article class="step">
-              <span>2</span>
-              <h3>Mit Code einloggen</h3>
-              <p>Mit E-Mail-Adresse und Code landet ihr sicher in eurem persönlichen Gästebereich.</p>
-            </article>
-            <article class="step">
-              <span>3</span>
-              <h3>Wünsche hinterlegen</h3>
-              <p>Ob ihr kommt, wie ihr schläft und was ihr essen mögt: Tragt eure Wünsche direkt ein und passt sie später jederzeit an.</p>
-            </article>
-          </div>
-        </div>
-      </section>
-
-      <section class="lower-cta" aria-labelledby="cta-title">
+      <section id="ort" class="band wrap split-section" aria-labelledby="location-title">
         <div>
-          <p class="eyebrow eyebrow-light">29. Juli – 1. August 2027</p>
-          <h2 id="cta-title">Pack dein Zelt.<br />Wir bringen die Kugel.</h2>
+          <h2 id="location-title">Wir feiern im linken Teil der Halle</h2>
+          <p id="hero-desc">Ein privates Wochenende für rund 100 Freunde. Gefeiert wird drinnen, der linke, nördliche Hallenteil ist unsere wetterfeste Party-Location.</p>
+          <dl class="facts">
+            <div><dt>Adresse</dt><dd id="event-location">Remseder Straße 21, 49196 Bad Laer</dd></div>
+            <div><dt>Bereich</dt><dd id="event-location-detail">Linker Teil der Halle (nördlich) · Party-Location</dd></div>
+          </dl>
         </div>
-        <div class="lower-cta-actions">
-          <a class="btn btn-yellow btn-large" href="/anmeldung">Jetzt anmelden <span aria-hidden="true">→</span></a>
-          <p>Privates Festival ohne Eintritt. Code kommt direkt an deine E-Mail-Adresse.</p>
+        <div class="aerial-frame">
+          <img src="/assets/halle-luftbild.jpg" alt="Luftbild: der markierte linke, nördliche Teil der Halle an der Remseder Straße 21" width="1040" height="720" loading="lazy" />
+          <div class="aerial-highlight" aria-hidden="true"></div>
         </div>
       </section>
-      <div class="event-note rich-copy" id="event-note">Privates Festival ohne Eintritt – einfach per E-Mail-Code anmelden.</div>
-      <section class="photo-album-section" id="photo-album-section" hidden aria-labelledby="photo-album-title">
-        <div class="photo-album-card">
-          <p class="eyebrow eyebrow-navy">Fotos</p>
-          <h2 id="photo-album-title">Gemeinsame Erinnerungen</h2>
-          <p class="hint">Alle Festivalfotos gesammelt in einem Google-Fotos-Album.</p>
-          <a class="btn btn-pink" id="photo-album-link" href="#" target="_blank" rel="noopener noreferrer">Zum Google-Fotos-Album <span aria-hidden="true">→</span></a>
+
+      <section id="schlafen" class="band band-ink" aria-labelledby="camping-title">
+        <div class="wrap split-section">
+          <div>
+            <h2 id="camping-title">Bleib über Nacht</h2>
+            <div class="rich-copy" id="landing-camp-copy">Auf der Wiese ist Platz für Zelte, Camper und Wohnwagen, in der Halle gibt es Schlafplätze. Wer zu Hause schläft, kommt einfach so vorbei.</div>
+          </div>
+          <ul class="sleep-list">
+            <li>Zelt</li><li>Camper oder Van</li><li>Wohnwagen</li><li>In der Halle</li><li>Zu Hause</li>
+          </ul>
         </div>
+      </section>
+
+      <section id="programm" class="band wrap" aria-labelledby="how-title">
+        <h2 id="how-title">Sag uns, ob du kommst</h2>
+        <ol class="steps">
+          <li><h3>E-Mail eingeben</h3><p>Wir schicken dir einen Link und einen Code. Ein Passwort brauchst du nicht.</p></li>
+          <li><h3>Eintragen</h3><p>Erwachsene, Kinder, Schlafplatz und Essen. Dauert zwei Minuten.</p></li>
+          <li><h3>Später ändern</h3><p>Melde dich wieder an und pass deine Angaben an. Neuigkeiten kommen per Newsletter.</p></li>
+        </ol>
+        <a class="btn btn-ink" href="/anmeldung">Zur Anmeldung</a>
+        <div class="rich-copy event-note" id="event-note">Eine private Feier unter Freunden. Kein Eintritt, kein Ticketverkauf.</div>
+      </section>
+
+      <section id="photo-album-section" class="band wrap" hidden aria-labelledby="album-title">
+        <h2 id="album-title">Fotos</h2>
+        <p>Unsere Bilder sammeln wir in einem gemeinsamen Album.</p>
+        <a class="btn btn-ink" id="photo-album-link" target="_blank" rel="noopener noreferrer">Zum Fotoalbum</a>
       </section>
     </main>
 
     <footer class="site-footer">
       <div class="footer-inner">
-        <a class="brand brand-footer" href="/">
-          <img src="/icon.svg" alt="" width="32" height="32" />
-          <span>Seeten-Festival</span>
-        </a>
-        <nav aria-label="Rechtliches">
-          <a href="/impressum">Impressum</a>
-          <a href="/datenschutz">Datenschutz</a>
-          <a href="/admin">Admin</a>
-        </nav>
-        <p>Donnerstag, 29. Juli – Sonntag, 1. August 2027 · Remseder Straße 21, Bad Laer</p>
+        <p>30. Juli bis 1. August 2027, Remseder Straße 21, Bad Laer</p>
+        <nav aria-label="Rechtliches"><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a><a href="/admin">Orga</a></nav>
       </div>
     </footer>
-
-    <dialog id="banner-popup" class="banner-popup" aria-labelledby="banner-title">
-      <button type="button" class="banner-close" id="banner-close" aria-label="Banner schließen">×</button>
-      <div class="banner-badge" aria-hidden="true">✦</div>
-      <p class="eyebrow">Schnell-Anmeldung</p>
-      <h2 id="banner-title">Code per E-Mail holen</h2>
-      <p class="banner-copy" id="banner-copy">Gib deine E-Mail-Adresse ein. Wir senden dir einen 6-stelligen Anmeldecode direkt ins Postfach.</p>
-      <form id="banner-request-form" novalidate>
-        <label class="field">
-          <span>E-Mail-Adresse</span>
-          <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
-        </label>
-        <p class="alert alert-error" id="banner-request-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-yellow banner-submit" id="banner-request-submit">Code per E-Mail senden <span aria-hidden="true">→</span></button>
-        <button type="button" class="btn btn-quiet btn-small" id="banner-have-code">Ich habe schon einen Code</button>
-      </form>
-      <form id="banner-verify-form" novalidate hidden>
-        <p class="alert alert-ok" id="banner-info" hidden></p>
-        <label class="field">
-          <span>E-Mail-Adresse</span>
-          <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
-        </label>
-        <label class="field">
-          <span>Anmeldecode</span>
-          <input name="code" type="text" autocomplete="one-time-code" required placeholder="123456" autocapitalize="characters" spellcheck="false" />
-        </label>
-        <p class="alert alert-error" id="banner-error" role="alert" hidden></p>
-        <button type="submit" class="btn btn-pink banner-submit" id="banner-submit">Anmelden <span aria-hidden="true">→</span></button>
-        <button type="button" class="btn btn-quiet btn-small" id="banner-back">Neuen Code anfordern</button>
-      </form>
-      <p class="banner-hint">Privates Festival ohne Eintritt · 29. Juli – 1. August 2027.</p>
-    </dialog>
   </body>
 </html>

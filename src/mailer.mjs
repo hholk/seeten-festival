@@ -14,7 +14,7 @@ export function getMailProvider(env = {}) {
 export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates = "", location = "", appOrigin = "", email = "", kind = "otp" }) {
   const safeName = escapeHtml(eventName);
   const safeCode = escapeHtml(code);
-  const safeDates = escapeHtml(dates || "Donnerstag, 29. Juli – Sonntag, 1. August 2027");
+  const safeDates = escapeHtml(dates || "Freitag, 30. Juli – Sonntag, 1. August 2027");
   const safeLocation = escapeHtml(location || "Remseder Straße 21, 49196 Bad Laer");
   const loginUrl = appOrigin ? `${appOrigin.replace(/\/+$/, "")}/anmeldung` : "https://seeten-festival.hholk.de/anmeldung";
 
@@ -38,7 +38,7 @@ export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates
     `Oder gib den Code unter ${loginUrl} ein.`,
     validity,
     ``,
-    `Termin: ${dates || "Donnerstag, 29. Juli – Sonntag, 1. August 2027"}`,
+    `Termin: ${dates || "Freitag, 30. Juli – Sonntag, 1. August 2027"}`,
     `Ort: ${location || "Remseder Straße 21, 49196 Bad Laer"}`,
     ``,
     `Falls du diesen Code nicht angefordert hast, kannst du diese E-Mail einfach ignorieren.`,
@@ -226,17 +226,22 @@ export function buildNewsletterEmail({
   eventName = "Seeten-Festival",
   appOrigin = "",
   recipientName = "",
+  unsubscribeUrl = "",
 }) {
   const cleanSubject = String(subject ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 200) || "Neuigkeiten vom Seeten-Festival";
   const cleanText = String(text ?? "").replace(/\r\n?/g, "\n").trim().slice(0, 20000);
   const bodyHtml = buildNewsletterBodyHtml({ text: cleanText, html });
   const plainText = cleanText || "Es gibt Neuigkeiten vom Seeten-Festival. Schau gern im Gästebereich vorbei.";
   const personalizedText = recipientName ? `Hallo ${recipientName},\n\n${plainText}` : plainText;
+  const unsubscribeText = unsubscribeUrl ? `\n\nNewsletter abbestellen: ${unsubscribeUrl}` : "";
+  const unsubscribeHtml = unsubscribeUrl
+    ? `<p style="margin:24px 0 0;font-size:12px;"><a href="${escapeHtml(unsubscribeUrl)}" style="color:#3c4f7a;">Newsletter abbestellen</a></p>`
+    : "";
   return {
     subject: cleanSubject,
-    text: personalizedText,
+    text: personalizedText + unsubscribeText,
     html: wrapNewsletterHtml({
-      bodyHtml,
+      bodyHtml: bodyHtml + unsubscribeHtml,
       eventName,
       appOrigin,
       subject: cleanSubject,
@@ -263,7 +268,7 @@ export async function sendNewsletterEmail(
     const email = String(rawEmail ?? "").trim().toLowerCase();
     if (!email || seen.has(email)) continue;
     seen.add(email);
-    normalizedRecipients.push({ email, name: typeof entry === "object" && entry ? String(entry.name ?? "") : "" });
+    normalizedRecipients.push({ email, name: typeof entry === "object" && entry ? String(entry.name ?? "") : "", unsubscribeUrl: entry?.unsubscribeUrl || "" });
   }
   if (provider === "none") {
     return {
@@ -290,6 +295,7 @@ export async function sendNewsletterEmail(
           eventName,
           appOrigin,
           recipientName: recipient.name,
+          unsubscribeUrl: recipient.unsubscribeUrl,
         });
         const result = await sendMailMessage(env, provider, { to: recipient.email, from, message });
         return { ...result, to: recipient.email };

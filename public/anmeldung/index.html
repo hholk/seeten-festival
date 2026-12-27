@@ -13,22 +13,18 @@
   </head>
   <body class="app-shell">
     <a class="skip-link" href="#app-main">Zum Inhalt springen</a>
-    <header class="app-topbar">
-      <a class="brand" href="/">
-        <img src="/icon.svg" alt="" width="36" height="36" />
-        <span>Seeten-Festival</span>
-      </a>
+    <header class="topbar">
+      <a class="brand" href="/"><img src="/icon.svg" alt="" width="32" height="32" /><span>Seeten-Festival</span></a>
       <nav aria-label="Navigation">
-        <a href="/">Startseite</a>
+        <a class="nav-link" href="/">Startseite</a>
         <button type="button" class="btn btn-outline-light btn-small" id="logout-button" hidden>Abmelden</button>
       </nav>
     </header>
 
     <main id="app-main" class="app-main narrow">
       <div class="app-head">
-        <p class="eyebrow">Dein persönlicher Bereich</p>
-        <h1 id="page-title">Anmeldung</h1>
-        <p id="page-intro">Fordere einen 6-stelligen Anmeldecode per E-Mail an und trag deine Angaben für das Festival ein.</p>
+        <h1 id="page-title">Bist du dabei?</h1>
+        <p id="page-intro">30. Juli bis 1. August 2027 in Bad Laer.</p>
       </div>
 
       <section id="loading-view" class="panel" aria-live="polite">
@@ -36,8 +32,8 @@
       </section>
 
       <section id="login-view" class="panel" hidden aria-labelledby="login-title">
-        <h2 id="login-title">Anmeldecode per E-Mail anfordern</h2>
-        <p>Wir schicken dir einen Anmeldelink und einen 6-stelligen Einmalcode per E-Mail. Kein Passwort nötig.</p>
+        <h2 id="login-title">Anmelden mit E-Mail</h2>
+        <p>Du bekommst einen Link und einen 6-stelligen Code. Mit der Anmeldung abonnierst du auch unseren Newsletter zur Feier, abbestellen geht jederzeit.</p>
 
         <form id="request-code-form" novalidate>
           <div class="form-grid">
@@ -49,7 +45,7 @@
           <p class="alert" id="request-code-message" role="status" aria-live="polite" hidden></p>
           <div class="form-actions">
             <button class="btn btn-outline btn-small" type="button" id="toggle-code-form">Ich habe schon einen Code</button>
-            <button class="btn btn-yellow" type="submit" id="request-code-submit">Code per E-Mail senden <span aria-hidden="true">→</span></button>
+            <button class="btn btn-yellow" type="submit" id="request-code-submit">Code senden</button>
           </div>
         </form>
 
@@ -69,30 +65,25 @@
           </div>
           <p class="alert alert-error" id="login-error" role="alert" hidden></p>
           <div class="form-actions">
-            <button class="btn btn-pink" type="submit" id="login-submit">Anmelden &amp; weiter <span aria-hidden="true">→</span></button>
+            <button class="btn btn-pink" type="submit" id="login-submit">Anmelden</button>
           </div>
         </form>
       </section>
 
       <div id="member-view" hidden>
-        <section class="panel panel-yellow" aria-labelledby="welcome-title">
-          <p class="eyebrow eyebrow-navy">Angemeldet</p>
+        <section class="panel panel-yellow" aria-label="Willkommen">
           <div class="rich-copy" id="welcome-title">Willkommen beim Seeten-Festival!</div>
           <p id="member-email" class="mono"></p>
         </section>
 
-        <section class="panel" aria-labelledby="festival-data-title">
-          <h2 id="festival-data-title">Deine Festivaldaten</h2>
-          <ul class="meta-list">
-            <li><span>Termin</span><strong id="data-dates">Donnerstag, 29. Juli – Sonntag, 1. August 2027</strong></li>
-            <li><span>Ort</span><strong id="data-location">Remseder Straße 21, 49196 Bad Laer</strong></li>
-            <li><span>Festivalbereich</span><strong id="data-location-detail">Linker Teil der Halle (nördlich) · Party-Location · wetterunabhängig</strong></li>
-          </ul>
-          <div class="alert" id="data-private-info" hidden></div>
-          <p class="hint" id="data-contact-line" hidden></p>
+        <section class="panel" id="summary-panel" aria-labelledby="summary-title" hidden>
+          <h2 id="summary-title">Deine Rückmeldung</h2>
+          <p class="alert alert-ok" id="summary-message" role="status" hidden></p>
+          <dl class="facts" id="summary-list"></dl>
+          <div class="form-actions"><button class="btn btn-ink" type="button" id="edit-registration">Angaben ändern</button></div>
         </section>
 
-        <section class="panel" aria-labelledby="registration-title">
+        <section class="panel" id="registration-panel" aria-labelledby="registration-title">
           <h2 id="registration-title">Deine Anmeldung</h2>
           <div class="rich-copy" id="guests-info-copy">Trag hier ein, ob du dabei bist, wie du übernachten möchtest und was wir beim Essen beachten sollen. Du kannst deine Angaben jederzeit anpassen.</div>
           <form id="registration-form" novalidate>
@@ -101,16 +92,10 @@
                 <span>Dein Name</span>
                 <input name="displayName" type="text" autocomplete="name" maxlength="80" placeholder="Vorname Nachname" />
               </label>
-              <label class="field">
-                <span>Personenanzahl</span>
-                <select name="guestsCount">
-                  <option value="1">1 Person (nur ich)</option>
-                  <option value="2">2 Personen</option>
-                  <option value="3">3 Personen</option>
-                  <option value="4">4 Personen</option>
-                  <option value="5">5 Personen</option>
-                </select>
-              </label>
+              <div class="field-pair">
+                <label class="field"><span>Erwachsene</span><select name="adults"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
+                <label class="field"><span>Kinder</span><select name="children"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
+              </div>
               <label class="field">
                 <span>Teilnahme</span>
                 <select name="attendance" required>
@@ -120,7 +105,7 @@
                 </select>
               </label>
               <label class="field">
-                <span>Wie möchtest du schlafen?</span>
+                <span>Wo schlaft ihr?</span>
                 <select name="camping">
                   <option value="noch_offen">Noch offen</option>
                   <option value="zelt">Zelt</option>
@@ -131,7 +116,7 @@
                 </select>
               </label>
               <label class="field">
-                <span>Essen &amp; Verpflegung</span>
+                <span>Essen</span>
                 <select name="foodPreference">
                   <option value="noch_offen">Noch offen</option>
                   <option value="alles">Alles (Fleisch &amp; Co.)</option>
@@ -146,34 +131,49 @@
               </label>
               <label class="field">
                 <span>Anreise</span>
-                <input name="arrival" type="text" maxlength="40" placeholder="z. B. Donnerstagabend" />
+                <input name="arrival" type="text" maxlength="40" placeholder="z. B. Freitagabend" />
               </label>
               <label class="field">
                 <span>Abreise</span>
                 <input name="departure" type="text" maxlength="40" placeholder="z. B. Sonntagmittag" />
               </label>
               <label class="field field-wide">
-                <span>Mitbringsel / Nachricht an die Orga <small>(optional)</small></span>
+                <span>Nachricht an uns <small>(optional)</small></span>
                 <textarea name="notes" maxlength="500" rows="3" placeholder="Salat, Getränke, Musikwunsch, Begleitung …"></textarea>
               </label>
             </div>
+            <label class="checkbox section-gap-sm">
+              <input name="newsletter" type="checkbox" checked />
+              <span>Neuigkeiten zur Feier per E-Mail bekommen</span>
+            </label>
             <label class="checkbox section-gap-sm" id="privacy-row">
               <input name="privacyAccepted" type="checkbox" required />
               <span>Ich habe die <a href="/datenschutz" target="_blank" rel="noopener">Datenschutzhinweise</a> gelesen und möchte meine Angaben für die Festivalplanung speichern.</span>
             </label>
             <p class="alert" id="registration-message" role="status" aria-live="polite" hidden></p>
             <div class="form-actions">
-              <button class="btn btn-yellow" type="submit" id="registration-submit">Anmeldung speichern</button>
+              <button class="btn btn-yellow" type="submit" id="registration-submit">Speichern</button>
             </div>
           </form>
         </section>
+        <section class="panel" aria-labelledby="festival-data-title">
+          <h2 id="festival-data-title">Wann und wo</h2>
+          <ul class="meta-list">
+            <li><span>Termin</span><strong id="data-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</strong></li>
+            <li><span>Ort</span><strong id="data-location">Remseder Straße 21, 49196 Bad Laer</strong></li>
+            <li><span>Bereich</span><strong id="data-location-detail">Linker Teil der Halle (nördlich) · Party-Location</strong></li>
+          </ul>
+          <div class="alert" id="data-private-info" hidden></div>
+          <p class="hint" id="data-contact-line" hidden></p>
+        </section>
+
       </div>
     </main>
 
     <footer class="site-footer">
       <div class="footer-inner">
-        <p>Seeten-Festival · 29. Juli – 1. August 2027 · Remseder Straße 21, Bad Laer</p>
-        <nav aria-label="Rechtliches"><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></nav>
+        <p>30. Juli bis 1. August 2027, Remseder Straße 21, Bad Laer</p>
+        <nav aria-label="Rechtliches"><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a><a href="/admin">Orga</a></nav>
       </div>
     </footer>
   </body>

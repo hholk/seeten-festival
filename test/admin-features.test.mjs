@@ -89,7 +89,7 @@ test("Admin-API speichert sanitizten Rich-Text und öffentliche API liefert ihn 
     assert.doesNotMatch(after.data.content.guests_welcome, /javascript:/i);
     assert.match(after.data.content.guests_welcome, /<a href="https:\/\/example\.com\/" target="_blank" rel="noopener noreferrer nofollow">Link<\/a>/);
     // Nicht gespeicherte Defaults bleiben öffentlich gesetzt
-    assert.match(after.data.content.landing_disclaimer, /E-Mail-Code/);
+    assert.match(after.data.content.landing_disclaimer, /private Feier/);
 
     // Admin-API ohne Auth bleibt gesperrt; Gast-Origin-Schutz greift
     assert.equal((await request(h.base, "/admin/api/content", { origin: null })).status, 403);
@@ -870,6 +870,39 @@ test("Fotoalbum-Titel bewahrt Sonderzeichen (&) über mehrere Speicherzyklen und
     });
     assert.equal(scriptSave.status, 200);
     assert.equal(scriptSave.data.photoAlbum.title, "Seeten");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Newsletter: Anmeldung abonniert, Abmeldelink und Admin-Verwaltung wirken auf die Empfänger", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+  const recipients = async () =>
+    (await request(h.base, "/admin/api/newsletter", { headers: owner })).data.recipients.map((r) => r.email);
+  try {
+    await request(h.base, "/api/auth/request-code", { method: "POST", body: { email: "abo@example.com" } });
+    await request(h.base, "/api/auth/login", { method: "POST", body: { email: "abo@example.com", code: h.sentEmails[0].code } });
+    const added = await request(h.base, "/admin/api/subscribers", { method: "POST", headers: owner, body: { email: "neu@example.com" } });
+    assert.equal(added.status, 201);
+    assert.deepEqual((await recipients()).sort(), ["abo@example.com", "neu@example.com"]);
+
+    await request(h.base, "/admin/api/newsletter/send", { method: "POST", headers: owner, body: { subject: "Hallo", text: "Bald geht es los" } });
+    const mail = h.sentEmails.find((m) => m.to === "abo@example.com" && m.subject === "Hallo");
+    const link = new URLSearchParams(mail.text.match(/abmelden#(\S+)/)[1]);
+    const forged = await request(h.base, "/api/newsletter/unsubscribe", { method: "POST", body: { id: link.get("id"), token: "x" } });
+    assert.equal(forged.status, 400);
+    const done = await request(h.base, "/api/newsletter/unsubscribe", { method: "POST", body: Object.fromEntries(link) });
+    assert.equal(done.status, 200);
+    assert.deepEqual(await recipients(), ["neu@example.com"]);
+    const again = await request(h.base, "/admin/api/subscribers", { method: "POST", headers: owner, body: { email: "abo@example.com" } });
+    assert.equal(again.status, 409);
+
+    const list = await request(h.base, "/admin/api/subscribers", { headers: owner });
+    const neu = list.data.subscribers.find((s) => s.email === "neu@example.com");
+    await request(h.base, `/admin/api/subscribers/${neu.id}`, { method: "DELETE", headers: owner });
+    assert.deepEqual(await recipients(), []);
   } finally {
     await h.close();
   }

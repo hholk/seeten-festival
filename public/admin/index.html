@@ -13,13 +13,10 @@
   </head>
   <body class="app-shell">
     <a class="skip-link" href="#admin-main">Zum Inhalt springen</a>
-    <header class="app-topbar">
-      <a class="brand" href="/">
-        <img src="/icon.svg" alt="" width="36" height="36" />
-        <span>Seeten-Festival</span>
-      </a>
+    <header class="topbar">
+      <a class="brand" href="/"><img src="/icon.svg" alt="" width="32" height="32" /><span>Seeten-Festival</span></a>
       <nav aria-label="Navigation">
-        <a href="/">Startseite</a>
+        <a class="nav-link" href="/">Startseite</a>
         <span id="admin-identity" class="mono"></span>
       </nav>
     </header>
@@ -28,7 +25,7 @@
       <div id="admin-loading" class="panel"><p>Adminbereich wird geladen …</p></div>
       <div id="admin-error" class="alert alert-error" role="alert" hidden></div>
       <div id="admin-denied" class="panel" hidden>
-        <p class="eyebrow">Zugriff</p>
+        
         <h1>Kein Adminzugang</h1>
         <p id="admin-denied-text">Du bist angemeldet, aber für dieses Konto ist keine Adminrolle eingerichtet.</p>
         <p class="hint">Die Admin-Anmeldung läuft über Cloudflare Access. Bitte melde dich dort mit einem freigeschalteten Konto an.</p>
@@ -39,8 +36,8 @@
       </div>
       <div id="admin-app" hidden>
         <div class="app-head">
-          <p class="eyebrow">Geschützte Organisation</p>
-          <h1>Festival-Leitstand</h1>
+          
+          <h1>Orga</h1>
           <p>Übersicht aller Anmeldungen, Schlafplätze, Essenswünsche, Einladungen und Festivaldaten.</p>
         </div>
         <div id="mail-status-banner" class="admin-note" hidden></div>
@@ -193,7 +190,7 @@
                 </label>
                 <label class="field">
                   <span>Termin</span>
-                  <input name="dates" type="text" maxlength="120" placeholder="Donnerstag, 29. Juli – Sonntag, 1. August 2027" />
+                  <input name="dates" type="text" maxlength="120" placeholder="Freitag, 30. Juli – Sonntag, 1. August 2027" />
                 </label>
                 <label class="field">
                   <span>Ort</span>
@@ -415,7 +412,7 @@
                 <label class="field">
                   <span>Empfängerkreis</span>
                   <select name="audience" id="newsletter-audience">
-                    <option value="all">Alle aktiven Einladungen mit E-Mail</option>
+                    <option value="all">Alle Abonnenten</option>
                     <option value="registered">Nur mit Login / Registrierung</option>
                     <option value="accepted">Nur zugesagt</option>
                   </select>
@@ -436,6 +433,22 @@
               </div>
             </form>
             <div class="newsletter-preview" id="newsletter-preview" hidden></div>
+          </div>
+          <div class="panel">
+            <h2>Abonnenten</h2>
+            <p>Wer sich anmeldet, bekommt den Newsletter. <strong id="subscribers-count"></strong></p>
+            <form id="subscriber-form" class="inline-actions">
+              <label class="field field-grow"><span>E-Mail-Adresse</span><input name="email" type="email" required /></label>
+              <label class="field field-grow"><span>Name</span><input name="name" type="text" maxlength="80" /></label>
+              <button class="btn btn-outline btn-small" type="submit">Eintragen</button>
+            </form>
+            <p class="alert" id="subscriber-message" role="status" hidden></p>
+            <div class="table-wrap section-gap-sm">
+              <table>
+                <thead><tr><th>E-Mail</th><th>Name</th><th>Status</th><th>Aktion</th></tr></thead>
+                <tbody id="subscribers-body"></tbody>
+              </table>
+            </div>
           </div>
           <div class="panel">
             <h2>Versand-Historie</h2>

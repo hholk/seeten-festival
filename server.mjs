@@ -183,6 +183,7 @@ export function createApp({
       let file;
       if (["/", "/index.html"].includes(pathname)) file = join(root, "index.html");
       else if (["/anmeldung", "/anmeldung/"].includes(pathname)) file = join(root, "anmeldung", "index.html");
+      else if (["/abmelden", "/abmelden/"].includes(pathname)) file = join(root, "abmelden", "index.html");
       else if (["/admin", "/admin/"].includes(pathname)) file = join(root, "admin", "index.html");
       else if (["/impressum", "/impressum/"].includes(pathname)) file = join(root, "impressum", "index.html");
       else if (["/datenschutz", "/datenschutz/"].includes(pathname)) file = join(root, "datenschutz", "index.html");

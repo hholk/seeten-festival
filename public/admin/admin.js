@@ -112,7 +112,8 @@ function renderStats(stats, event, mailProvider) {
   const grid = $("#stats-grid");
   grid.replaceChildren();
   const cards = [
-    ["Zugesagt (Pers.)", `${stats.acceptedPeople ?? stats.accepted}`],
+    ["Zugesagt", `${stats.acceptedPeople}`],
+    ["Erwachsene / Kinder", `${stats.acceptedAdults} / ${stats.acceptedChildren}`],
     ["Registrierte E-Mails", `${stats.invitations}`],
     ["Noch offen", `${stats.undecided}`],
     ["Freie Plätze", `${stats.spotsLeft}`],
@@ -143,7 +144,7 @@ function renderStats(stats, event, mailProvider) {
   const mailBanner = $("#mail-status-banner");
   if (mailProvider === "none") {
     mailBanner.textContent =
-      "Hinweis E-Mail-Versand: Noch kein Mail-API-Key (z. B. RESEND_API_KEY oder BREVO_API_KEY) hinterlegt. Persönliche Codes aus dem Tab ‚Einladungen‘ funktionieren sofort; für den automatischen E-Mail-Code-Versand bitte den Secret im Worker setzen.";
+      "Der E-Mail-Versand ist nicht eingerichtet. Codes aus dem Tab „Einladungen“ funktionieren trotzdem.";
     mailBanner.hidden = false;
   } else {
     mailBanner.textContent = `E-Mail-Versand für Anmeldecodes aktiv (${mailProvider}).`;
@@ -161,6 +162,12 @@ function renderAudit(entries) {
   list.replaceChildren(
     ...entries.map((entry) => el("li", "", `${fmtDate(entry.created_at)} · ${entry.action} · ${entry.actor}`)),
   );
+}
+
+function partyLabel(item) {
+  const adults = Number(item.adults || 1);
+  const children = Number(item.children || 0);
+  return `${adults} Erw.${children ? `, ${children} Ki.` : ""}`;
 }
 
 function statusBadge(attendance) {
@@ -210,7 +217,7 @@ function renderGuests(invitations) {
 
     const personTd = el("td");
     const nameText = item.display_name || item.name || "Noch kein Name";
-    const countSuffix = Number(item.guests_count || 1) > 1 ? ` (${item.guests_count} Pers.)` : "";
+    const countSuffix = ` (${partyLabel(item)})`;
     personTd.append(el("strong", "", `${nameText}${countSuffix}`), document.createElement("br"), el("span", "mono hint", item.email));
 
     const statusTd = el("td");
@@ -399,7 +406,7 @@ function renderAnswers(answers) {
     tr.append(el("td", "", [item.arrival, item.departure].filter(Boolean).join(" → ") || "–"));
     const notes = el("td");
     notes.append(el("span", "", item.notes || "–"));
-    notes.append(document.createElement("br"), el("span", "hint", `${item.guestsCount || item.guests_count || 1} Person(en)`));
+    notes.append(document.createElement("br"), el("span", "hint", partyLabel(item)));
     tr.append(notes);
     const meta = el("td");
     const updated = item.updatedAt || item.updated_at;
@@ -483,6 +490,53 @@ function fillNewsletter(recipientsCount, log, mailProvider) {
     body.append(tr);
   }
 }
+
+const newsletterLabels = { on: "abonniert", off_self: "selbst abbestellt", off_admin: "entfernt" };
+
+async function loadSubscribers() {
+  const { subscribers } = await api("/admin/api/subscribers");
+  const body = $("#subscribers-body");
+  body.replaceChildren();
+  const active = subscribers.filter((s) => s.newsletter === "on" && !s.revoked_at).length;
+  $("#subscribers-count").textContent = `${active} ${active === 1 ? "Abonnent" : "Abonnenten"}`;
+  for (const item of subscribers) {
+    const tr = el("tr");
+    tr.append(el("td", "mono", item.email), el("td", "", item.name || "–"));
+    const status = el("td");
+    const label = item.revoked_at ? "Zugang gesperrt" : newsletterLabels[item.newsletter];
+    status.append(el("span", `badge ${item.newsletter === "on" && !item.revoked_at ? "badge-yes" : "badge-no"}`, label));
+    const action = el("td");
+    if (item.newsletter !== "off_self") {
+      const button = el("button", "btn btn-quiet btn-small", item.newsletter === "on" ? "Entfernen" : "Wieder eintragen");
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        try {
+          if (item.newsletter === "on") await api(`/admin/api/subscribers/${item.id}`, { method: "DELETE" });
+          else await api("/admin/api/subscribers", { method: "POST", body: JSON.stringify({ email: item.email }) });
+          await refresh();
+        } catch (error) {
+          setMessage("#subscriber-message", error.message, "error");
+        }
+      });
+      action.append(button);
+    }
+    tr.append(status, action);
+    body.append(tr);
+  }
+}
+
+$("#subscriber-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    await api("/admin/api/subscribers", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+    form.reset();
+    setMessage("#subscriber-message", "Eingetragen.");
+    await refresh();
+  } catch (error) {
+    setMessage("#subscriber-message", error.message, "error");
+  }
+});
 
 async function loadNewsletter() {
   try {
@@ -615,6 +669,7 @@ async function refresh() {
     renderPhotoAlbum(overview.photoAlbum || null);
     fillNewsletter(state.newsletter.recipientsCount || 0, state.newsletter.log || [], state.newsletter.mailProvider || overview.mailProvider);
     renderAdmins(overview.admins, overview.isOwner);
+    await loadSubscribers();
     showError(optionalErrors.length ? `Einige Bereiche konnten nicht geladen werden: ${optionalErrors.join("; ")}` : "");
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
@@ -733,13 +788,18 @@ $("#guests-body").addEventListener("click", (event) => {
   if (foodPreference === null) return;
   const foodNotes = prompt("Allergien / Essenswünsche (optional)", item.food_notes || "");
   if (foodNotes === null) return;
+  const adults = prompt("Erwachsene (1 bis 10)", item.adults || 1);
+  if (adults === null) return;
+  const children = prompt("Kinder (0 bis 10)", item.children || 0);
+  if (children === null) return;
   const note = prompt("Mitbringsel / Notiz (optional)", item.notes || "");
   if (note === null) return;
   api(`/admin/api/registrations/${item.id}`, {
     method: "PUT",
     body: JSON.stringify({
       displayName: item.display_name || item.name || "",
-      guestsCount: item.guests_count || 1,
+      adults,
+      children,
       attendance,
       camping,
       foodPreference,

@@ -95,24 +95,13 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
 
     await page.goto(base);
     await page.waitForSelector("#hero-title");
-    assert.match(await page.locator("#hero-title").innerText(), /SEETEN/);
-    assert.equal(await page.locator(".hero-art img").count(), 1);
-    assert.equal(await page.locator(".aerial-frame img").count(), 1);
-    assert.equal(await page.locator('.weekend-art img[src="/assets/kalender-langes-wochenende.svg"]').count(), 1);
-    assert.match(await page.locator(".weekend-art img").getAttribute("alt"), /29\. Juli bis 1\. August 2027/);
+    assert.match(await page.locator("#hero-title").innerText(), /SEETEN/i);
+    assert.equal(await page.locator("img.hero-art").count(), 1);
     assert.equal(await page.locator(".aerial-highlight").count(), 1);
-    assert.match(await page.locator(".aerial-pin").innerText(), /Linker Teil · Party-Location/);
-    assert.match(await page.locator("#location").innerText(), /Party-Location/i);
-    assert.match(await page.locator("#location").innerText(), /links, wenn man davorsteht/);
-    assert.match(await page.locator("#location").innerText(), /nördliche Seite/);
-    assert.match(await page.locator("#event-dates").textContent(), /29\. Juli.*1\. August 2027/);
+    assert.match(await page.locator("#event-dates").textContent(), /30\. Juli.*1\. August 2027/);
     assert.match(await page.locator("#event-location").textContent(), /Remseder Straße 21/);
     assert.match(await page.locator("#event-location-detail").textContent(), /Linker Teil der Halle \(nördlich\).*Party-Location/);
-    assert.match(await page.locator("#programm").innerText(), /So klappt eure Anmeldung\./i);
-    assert.match(await page.locator("#programm").innerText(), /Code per E-Mail holen/);
-    assert.match(await page.locator("#programm").innerText(), /Mit Code einloggen/);
-    assert.match(await page.locator("#programm").innerText(), /Wünsche hinterlegen/);
-    assert.equal(await page.locator("#event-price").count(), 0);
+    assert.equal(await page.locator("dialog").count(), 0);
 
     // 2-step E-Mail-Code registration flow on /anmeldung
     await page.goto(`${base}/anmeldung`);
@@ -134,7 +123,8 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     assert.match(await page.locator("#data-location-detail").innerText(), /Linker Teil der Halle \(nördlich\).*Party-Location/);
 
     await page.locator('#registration-form input[name="displayName"]').fill("Lena Beispiel");
-    await page.locator('#registration-form select[name="guestsCount"]').selectOption("2");
+    await page.locator('#registration-form select[name="adults"]').selectOption("2");
+    await page.locator('#registration-form select[name="children"]').selectOption("1");
     await page.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
     await page.locator('#registration-form select[name="camping"]').selectOption("halle");
     await page.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
@@ -143,13 +133,24 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await page.locator('#registration-form input[name="departure"]').fill("Sonntag");
     await page.locator('#registration-form input[name="privacyAccepted"]').check();
     await page.locator("#registration-submit").click();
-    await page.waitForSelector("#registration-message:not([hidden])");
-    assert.match(await page.locator("#registration-message").textContent(), /gespeichert/i);
+    await page.waitForSelector("#summary-panel:not([hidden])");
+    assert.match(await page.locator("#summary-message").textContent(), /Gespeichert/);
+    assert.match(await page.locator("#summary-list").innerText(), /2 Erwachsene, 1 Kind/);
 
+    // Answers can be changed later.
     await page.reload();
-    await page.waitForSelector("#member-view:not([hidden])");
+    await page.waitForSelector("#summary-panel:not([hidden])");
+    await page.locator("#edit-registration").click();
     assert.equal(await page.locator('#registration-form select[name="camping"]').inputValue(), "halle");
-    assert.equal(await page.locator('#registration-form select[name="foodPreference"]').inputValue(), "vegetarisch");
+    await page.locator('#registration-form select[name="camping"]').selectOption("zelt");
+    await page.locator('#registration-form input[name="newsletter"]').uncheck();
+    await page.locator("#registration-submit").click();
+    await page.waitForSelector("#summary-panel:not([hidden])");
+    assert.match(await page.locator("#summary-list").innerText(), /Zelt[\s\S]*abbestellt/);
+    await page.locator("#edit-registration").click();
+    await page.locator('#registration-form select[name="camping"]').selectOption("halle");
+    await page.locator("#registration-submit").click();
+    await page.waitForSelector("#summary-panel:not([hidden])");
 
     await page.locator("#logout-button").click();
     await page.waitForSelector("#login-view:not([hidden])");
@@ -202,10 +203,6 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
       scroll: document.documentElement.scrollWidth,
     }));
     assert.equal(landingDim.scroll, landingDim.viewport);
-
-    // The calendar artwork stays inside the viewport on mobile.
-    const weekendArt = await page.locator(".weekend-art img").boundingBox();
-    assert.ok(weekendArt && weekendArt.x >= 0 && weekendArt.x + weekendArt.width <= landingDim.viewport + 1);
 
     assert.deepEqual(errors, []);
     assert.deepEqual(panelErrors, []);

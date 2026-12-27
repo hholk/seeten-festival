@@ -1,6 +1,6 @@
 # Seeten-Festival
 
-Öffentliche Landingpage, geschützte E-Mail-Code-Anmeldung und Admin-Leitstand für das private **Seeten-Festival** (**Donnerstag, 29. Juli – Sonntag, 1. August 2027**, **Remseder Straße 21, 49196 Bad Laer**, linker Teil der Halle).
+Öffentliche Landingpage, geschützte E-Mail-Code-Anmeldung und Admin-Leitstand für das private **Seeten-Festival** (**Freitag, 30. Juli – Sonntag, 1. August 2027**, **Remseder Straße 21, 49196 Bad Laer**, linker Teil der Halle).
 
 - **Live:** [seeten-festival.hholk.de](https://seeten-festival.hholk.de)
 - **Anmeldung:** [seeten-festival.hholk.de/anmeldung](https://seeten-festival.hholk.de/anmeldung)

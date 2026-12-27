@@ -2,17 +2,17 @@ import { normalizeEmail, sanitizeText } from "./web-security.mjs";
 
 export const DEFAULT_EVENT = {
   name: "Seeten-Festival",
-  claim: "Camping. Disco. Halle.",
+  claim: "Ein Wochenende in und vor der Halle. Zelt aufbauen, Musik an, bleiben.",
   description:
-    "Vier Tage privates Festival für rund 100 Freunde: Zelten, Musik und der linke, nördliche Hallenteil als wetterfeste Party-Location.",
-  dates: "Donnerstag, 29. Juli – Sonntag, 1. August 2027",
+    "Ein privates Wochenende für rund 100 Freunde. Gefeiert wird drinnen, der linke, nördliche Hallenteil ist unsere wetterfeste Party-Location.",
+  dates: "Freitag, 30. Juli – Sonntag, 1. August 2027",
   location: "Remseder Straße 21, 49196 Bad Laer",
-  locationDetail: "Linker Teil der Halle (nördlich) · Party-Location · wetterunabhängig",
+  locationDetail: "Linker Teil der Halle (nördlich) · Party-Location",
   capacity: 100,
   registrationOpen: true,
   invitationOnly: false,
-  publicNote: "Privates Festival ohne Eintritt – Party-Location ist der linke, nördliche Hallenteil. Einfach per E-Mail-Code anmelden.",
-  privateInfo: "Treffpunkt und Party-Location ist der linke Teil der Halle an der Remseder Straße 21 (links, wenn man davorsteht, auf der Karte nördlich). So feiern wir komplett wetterunabhängig.",
+  publicNote: "Eine private Feier unter Freunden. Kein Eintritt, kein Ticketverkauf.",
+  privateInfo: "Wir feiern im linken Teil der Halle an der Remseder Straße 21 (links, wenn man davorsteht, auf der Karte nördlich).",
   contactEmail: "",
 };
 
@@ -145,9 +145,9 @@ export async function listInvitations(db) {
   const { results } = await db
     .prepare(
       `SELECT i.id, i.email, i.name, i.code_hint, i.code_issued_at, i.expires_at, i.revoked_at,
-              i.created_at, i.updated_at, i.last_login_at,
+              i.created_at, i.updated_at, i.last_login_at, i.newsletter,
               r.display_name, r.attendance, r.camping, r.food_preference, r.food_notes,
-              r.arrival, r.departure, r.guests_count, r.notes, r.privacy_accepted_at,
+              r.arrival, r.departure, r.guests_count, r.adults, r.children, r.notes, r.privacy_accepted_at,
               r.updated_at AS registration_updated_at
        FROM invitations i
        LEFT JOIN registrations r ON r.invitation_id = i.id
@@ -269,14 +269,16 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
   const attendance = allowedAttendance.has(patch.attendance) ? patch.attendance : "noch_offen";
   const camping = allowedCamping.has(patch.camping) ? patch.camping : "noch_offen";
   const foodPreference = allowedFood.has(patch.food_preference) ? patch.food_preference : "noch_offen";
-  const guestsCount = Math.max(1, Math.min(10, Number.parseInt(patch.guests_count ?? 1, 10) || 1));
+  const clampInt = (value, min, max) => Math.max(min, Math.min(max, Number.parseInt(value, 10) || min));
+  const adults = clampInt(patch.adults ?? patch.guests_count ?? 1, 1, 10);
+  const children = clampInt(patch.children ?? 0, 0, 10);
   const now = nowIso(nowMs);
 
   await db
     .prepare(
       `UPDATE registrations
        SET display_name = ?, attendance = ?, camping = ?, food_preference = ?, food_notes = ?,
-           arrival = ?, departure = ?, guests_count = ?, notes = ?,
+           arrival = ?, departure = ?, guests_count = ?, adults = ?, children = ?, notes = ?,
            privacy_accepted_at = COALESCE(privacy_accepted_at, ?), updated_at = ?
        WHERE invitation_id = ?`,
     )
@@ -288,7 +290,9 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
       sanitizeText(patch.food_notes, 300),
       sanitizeText(patch.arrival, 40),
       sanitizeText(patch.departure, 40),
-      guestsCount,
+      adults + children,
+      adults,
+      children,
       sanitizeText(patch.notes, 500),
       patch.privacyAccepted === true ? now : null,
       now,
@@ -420,11 +424,29 @@ export async function listNewsletterRecipients(db, { audience = "all" } = {}) {
       `SELECT i.id AS invitation_id, i.email, COALESCE(NULLIF(r.display_name, ''), i.name, '') AS name, r.attendance
        FROM invitations i
        LEFT JOIN registrations r ON r.invitation_id = i.id
-       WHERE i.revoked_at IS NULL AND i.email IS NOT NULL AND i.email <> '' ${filter}
+       WHERE i.revoked_at IS NULL AND i.newsletter = 'on' AND i.email IS NOT NULL AND i.email <> '' ${filter}
        ORDER BY i.created_at ASC`,
     )
     .all();
   return (results || []).map((row) => ({ ...row, email: normalizeEmail(row.email) }));
+}
+
+export async function listSubscribers(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT i.id, i.email, COALESCE(NULLIF(r.display_name, ''), i.name, '') AS name, i.newsletter, i.revoked_at
+       FROM invitations i LEFT JOIN registrations r ON r.invitation_id = i.id
+       ORDER BY i.email`,
+    )
+    .all();
+  return results || [];
+}
+
+export async function setNewsletter(db, invitationId, status, nowMs = Date.now()) {
+  await db
+    .prepare("UPDATE invitations SET newsletter = ?, updated_at = ? WHERE id = ?")
+    .bind(status, nowIso(nowMs), invitationId)
+    .run();
 }
 
 export async function recordNewsletterSend(
@@ -486,7 +508,7 @@ export async function listAnswers(db) {
     .prepare(
       `SELECT i.id AS invitation_id, i.email, i.name AS invitation_name, i.revoked_at, i.last_login_at,
               r.id AS registration_id, r.display_name, r.attendance, r.camping, r.food_preference,
-              r.food_notes, r.arrival, r.departure, r.guests_count, r.notes, r.privacy_accepted_at,
+              r.food_notes, r.arrival, r.departure, r.guests_count, r.adults, r.children, r.notes, r.privacy_accepted_at,
               r.created_at AS registration_created_at, r.updated_at AS registration_updated_at
        FROM invitations i
        LEFT JOIN registrations r ON r.invitation_id = i.id
@@ -508,6 +530,8 @@ export async function listAnswers(db) {
     arrival: row.arrival || "",
     departure: row.departure || "",
     guestsCount: Number(row.guests_count || 1),
+    adults: Number(row.adults || 1),
+    children: Number(row.children || 0),
     notes: row.notes || "",
     privacyAcceptedAt: row.privacy_accepted_at || null,
     createdAt: row.registration_created_at || null,
@@ -620,7 +644,7 @@ export async function deleteTodo(db, id) {
 export async function getStats(db) {
   const { results: rows } = await db
     .prepare(
-      `SELECT r.attendance, r.camping, r.food_preference, r.food_notes, r.guests_count
+      `SELECT r.attendance, r.camping, r.food_preference, r.food_notes, r.guests_count, r.adults, r.children
        FROM registrations r
        JOIN invitations i ON i.id = r.invitation_id
        WHERE i.revoked_at IS NULL`,
@@ -635,6 +659,8 @@ export async function getStats(db) {
     revoked: Number(invitations?.revoked || 0),
     accepted: 0,
     acceptedPeople: 0,
+    acceptedAdults: 0,
+    acceptedChildren: 0,
     declined: 0,
     undecided: 0,
     camping: 0,
@@ -648,6 +674,8 @@ export async function getStats(db) {
     if (row.attendance === "zugesagt") {
       stats.accepted += 1;
       stats.acceptedPeople += people;
+      stats.acceptedAdults += Number(row.adults || 1);
+      stats.acceptedChildren += Number(row.children || 0);
       const campKey = row.camping || "noch_offen";
       stats.campingTypes[campKey] = (stats.campingTypes[campKey] || 0) + 1;
       if (!["noch_offen", "ohne"].includes(campKey)) stats.camping += 1;

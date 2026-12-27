@@ -13,11 +13,11 @@ test("öffentliche Eventdaten enthalten Termin, Ort, keine Preise und keine priv
     const { status, data } = await request(h.base, "/api/event", { origin: null });
     assert.equal(status, 200);
     assert.equal(data.event.name, "Seeten-Festival");
-    assert.match(data.event.dates, /29\. Juli.*1\. August 2027/);
+    assert.match(data.event.dates, /30\. Juli.*1\. August 2027/);
     assert.match(data.event.location, /Remseder Straße 21/);
     assert.match(data.event.locationDetail, /Linker Teil der Halle \(nördlich\).*Party-Location/);
-    assert.match(data.event.description, /linke, nördliche Hallenteil als wetterfeste Party-Location/);
-    assert.match(data.event.publicNote, /Party-Location.*linke, nördliche Hallenteil/);
+    assert.match(data.event.description, /linke, nördliche Hallenteil ist unsere wetterfeste Party-Location/);
+    assert.match(data.event.publicNote, /private Feier/);
     assert.equal("price" in data.event, false);
     assert.equal("privateInfo" in data.event, false);
     assert.equal("contactEmail" in data.event, false);
@@ -59,7 +59,8 @@ test("Gast fordert 6-stelligen Code per E-Mail an, meldet sich an und speichert 
       cookie,
       body: {
         displayName: "Max Mustermann",
-        guestsCount: 2,
+        adults: 2,
+        children: 1,
         attendance: "zugesagt",
         camping: "halle",
         foodPreference: "vegetarisch",
@@ -74,14 +75,16 @@ test("Gast fordert 6-stelligen Code per E-Mail an, meldet sich an und speichert 
     assert.equal(saved.data.registration.camping, "halle");
     assert.equal(saved.data.registration.food_preference, "vegetarisch");
     assert.equal(saved.data.registration.food_notes, "laktosefrei");
-    assert.equal(saved.data.registration.guests_count, 2);
+    assert.equal(saved.data.registration.guests_count, 3);
+    assert.equal(saved.data.registration.children, 1);
 
     const overview = await request(h.base, "/admin/api/overview", {
       headers: { "cf-access-jwt-assertion": adminToken({ pair }) },
     });
     assert.equal(overview.status, 200);
     assert.equal(overview.data.stats.accepted, 1);
-    assert.equal(overview.data.stats.acceptedPeople, 2);
+    assert.equal(overview.data.stats.acceptedPeople, 3);
+    assert.equal(overview.data.stats.acceptedChildren, 1);
     assert.equal(overview.data.stats.campingTypes.halle, 1);
     assert.equal(overview.data.stats.foodTypes.vegetarisch, 1);
     assert.equal(overview.data.stats.dietaryNotesCount, 1);

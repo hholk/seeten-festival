@@ -43,8 +43,12 @@ export function openSqliteD1(databasePath = ":memory:") {
   if (databasePath !== ":memory:") mkdirSync(dirname(resolve(databasePath)), { recursive: true });
   const sqlite = new DatabaseSync(databasePath);
   sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  // Like D1, apply every migration only once (ALTER TABLE is not repeatable).
+  sqlite.exec("CREATE TABLE IF NOT EXISTS local_migrations (name TEXT PRIMARY KEY)");
   for (const migration of loadMigrationFiles()) {
+    if (sqlite.prepare("SELECT 1 FROM local_migrations WHERE name = ?").get(migration.name)) continue;
     sqlite.exec(readFileSync(migration.path, "utf8"));
+    sqlite.prepare("INSERT INTO local_migrations (name) VALUES (?)").run(migration.name);
   }
   return {
     sqlite,
