@@ -130,7 +130,7 @@ function parsePhotoAlbum(raw) {
     const validated = validatePhotoAlbumUrl(raw.url);
     if (!validated.ok) return { ok: false, error: validated.error };
     if (!validated.url) return { ok: true, value: null };
-    const title = sanitizeRichText(raw.title || "Google-Fotos-Album", { maxLength: 120 }) || "Google-Fotos-Album";
+    const title = String(raw.title || "Google-Fotos-Album").replace(/<[^>]*>/g, "").trim().slice(0, 120) || "Google-Fotos-Album";
     return { ok: true, value: { url: validated.url, title } };
   }
   return { ok: false, error: "Fotoalbum-Einstellung ist ungültig." };
@@ -665,10 +665,16 @@ export async function handleApiRequest(request, env, options = {}) {
     if (method === "PUT" && pathname === "/admin/api/photo-album") {
       const parsed = await readJson(request);
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-      if (!("photoAlbumUrl" in parsed.body)) {
+      const hasPhotoAlbumUrl = "photoAlbumUrl" in parsed.body;
+      const hasUrl = "url" in parsed.body;
+      if (!hasPhotoAlbumUrl && !hasUrl) {
         return jsonResponse(400, { error: "Fotoalbum-Feld photoAlbumUrl fehlt." });
       }
-      const raw = parsed.body.photoAlbumUrl;
+      const rawUrl = hasPhotoAlbumUrl ? parsed.body.photoAlbumUrl : parsed.body.url;
+      const raw =
+        rawUrl && typeof parsed.body.title === "string"
+          ? { url: rawUrl, title: parsed.body.title }
+          : rawUrl;
       const checked = parsePhotoAlbum(raw);
       if (!checked.ok) return jsonResponse(400, { error: checked.error });
       const value = checked.value ? { ...checked.value, updatedAt: new Date(nowMs).toISOString() } : null;

@@ -835,7 +835,10 @@ $("#photo-album-form")?.addEventListener("submit", async (event) => {
   try {
     await api("/admin/api/photo-album", {
       method: "PUT",
-      body: JSON.stringify({ url: form.elements.url.value.trim(), title: form.elements.title.value.trim() }),
+      body: JSON.stringify({
+        photoAlbumUrl: form.elements.url.value.trim(),
+        title: form.elements.title.value.trim(),
+      }),
     });
     await refresh();
     setMessage("#photo-album-message", state.photoAlbum ? "Fotoalbum-Link gespeichert." : "Fotoalbum-Link entfernt.");
