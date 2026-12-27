@@ -1,5 +1,6 @@
 export function getMailProvider(env = {}) {
   if (typeof env.sendMail === "function") return "custom";
+  if (env.STALWART_URL && env.STALWART_USER && env.STALWART_PASSWORD) return "stalwart";
   if (env.RESEND_API_KEY) return "resend";
   if (env.BREVO_API_KEY) return "brevo";
   if (env.EMAIL && typeof env.EMAIL.send === "function") return "cloudflare";
@@ -81,6 +82,10 @@ export async function sendLoginCodeEmail(env, { to, code, event, appOrigin }) {
     return { ok: true, provider };
   }
 
+  if (provider === "stalwart") {
+    return sendViaStalwartJmap(env, { to, from, ...message });
+  }
+
   if (provider === "resend") {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
@@ -145,4 +150,119 @@ export async function sendLoginCodeEmail(env, { to, code, event, appOrigin }) {
   }
 
   return { ok: false, provider: "none", error: "Kein E-Mail-Anbieter konfiguriert." };
+}
+
+function parseMailbox(address) {
+  const match = String(address ?? "").match(/^(.*?)<([^>]+)>$/);
+  if (match) {
+    return { name: match[1].trim() || null, email: match[2].trim() };
+  }
+  return { name: null, email: String(address ?? "").trim() };
+}
+
+async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
+  const baseUrl = String(env.STALWART_URL || "").replace(/\/+$/, "");
+  const auth = `Basic ${btoa(`${env.STALWART_USER}:${env.STALWART_PASSWORD}`)}`;
+  const headers = {
+    authorization: auth,
+    accept: "application/json",
+    "content-type": "application/json",
+  };
+
+  try {
+    // 1. Discover JMAP session + primary submission account
+    const sessionRes = await fetch(`${baseUrl}/jmap/session`, { headers: { authorization: auth, accept: "application/json" } });
+    if (!sessionRes.ok) {
+      return { ok: false, provider: "stalwart", error: `Stalwart session HTTP ${sessionRes.status}` };
+    }
+    const session = await sessionRes.json();
+    const accountId = session?.primaryAccounts?.["urn:ietf:params:jmap:submission"] || session?.primaryAccounts?.["urn:ietf:params:jmap:mail"];
+    if (!accountId) {
+      return { ok: false, provider: "stalwart", error: "Stalwart JMAP accountId missing" };
+    }
+
+    // 2. Fetch Drafts mailbox + Identity
+    const metaRes = await fetch(`${baseUrl}/jmap/`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"],
+        methodCalls: [
+          ["Mailbox/get", { accountId, properties: ["id", "role", "name"] }, "m1"],
+          ["Identity/get", { accountId, properties: ["id", "email", "name"] }, "i1"],
+        ],
+      }),
+    });
+    if (!metaRes.ok) {
+      return { ok: false, provider: "stalwart", error: `Stalwart meta HTTP ${metaRes.status}` };
+    }
+    const metaData = await metaRes.json();
+    const mailboxes = metaData?.methodResponses?.find((r) => r[0] === "Mailbox/get")?.[1]?.list || [];
+    const identities = metaData?.methodResponses?.find((r) => r[0] === "Identity/get")?.[1]?.list || [];
+    const draftBox = mailboxes.find((m) => m.role === "drafts") || mailboxes[0];
+    const fromParsed = parseMailbox(from);
+    const identity = identities.find((i) => i.email?.toLowerCase() === fromParsed.email.toLowerCase()) || identities[0];
+    if (!draftBox || !identity) {
+      return { ok: false, provider: "stalwart", error: "Stalwart mailbox or identity missing" };
+    }
+
+    // 3. Create email and submit in a single batched JMAP call, auto-destroying draft on success
+    const submitRes = await fetch(`${baseUrl}/jmap/`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"],
+        methodCalls: [
+          [
+            "Email/set",
+            {
+              accountId,
+              create: {
+                draft1: {
+                  mailboxIds: { [draftBox.id]: true },
+                  keywords: { $draft: true },
+                  from: [fromParsed],
+                  to: [parseMailbox(to)],
+                  subject,
+                  bodyValues: {
+                    plain: { value: text },
+                    rich: { value: html },
+                  },
+                  textBody: [{ partId: "plain", type: "text/plain" }],
+                  htmlBody: [{ partId: "rich", type: "text/html" }],
+                },
+              },
+            },
+            "e1",
+          ],
+          [
+            "EmailSubmission/set",
+            {
+              accountId,
+              create: {
+                sub1: {
+                  identityId: identity.id,
+                  emailId: "#draft1",
+                },
+              },
+              onSuccessDestroyEmail: ["#sub1"],
+            },
+            "s1",
+          ],
+        ],
+      }),
+    });
+    if (!submitRes.ok) {
+      return { ok: false, provider: "stalwart", error: `Stalwart submit HTTP ${submitRes.status}` };
+    }
+    const submitData = await submitRes.json();
+    const subResp = submitData?.methodResponses?.find((r) => r[0] === "EmailSubmission/set")?.[1];
+    if (!subResp?.created?.sub1) {
+      const errDetail = JSON.stringify(subResp?.notCreated || submitData?.methodResponses || {}).slice(0, 180);
+      return { ok: false, provider: "stalwart", error: `Stalwart submission rejected: ${errDetail}` };
+    }
+    return { ok: true, provider: "stalwart" };
+  } catch (error) {
+    return { ok: false, provider: "stalwart", error: error?.message || "Stalwart JMAP error" };
+  }
 }

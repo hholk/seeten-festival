@@ -21,6 +21,8 @@
     "CF_ACCESS_TEAM_DOMAIN": "https://flat-voice-93a6.cloudflareaccess.com",
     "CF_ACCESS_AUD": "05be717381f9f6e5b3272064249d8314877b45161d4404d6d94eedf4dda57eba",
     "MAIL_FROM": "Seeten-Festival <einladung@hholk.de>",
+    "STALWART_URL": "https://mail-api.hholk.de",
+    "STALWART_USER": "einladung@hholk.de",
     "COOKIE_SECURE": "true",
     "TRUST_PROXY": "true"
   },
