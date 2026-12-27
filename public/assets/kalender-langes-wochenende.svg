@@ -159,13 +159,13 @@
 
   <!-- Verbindendes Banner sauber unterhalb der Kalenderblätter -->
   <g filter="url(#cardShadow)">
-    <rect x="34" y="352" width="492" height="62" rx="20" fill="#55d7b0" stroke="#071b4e" stroke-width="6" />
+    <rect x="34" y="352" width="492" height="62" rx="20" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
     <!-- Linker Stern -->
-    <path d="M72 368c0 9-4 14-14 15 10 1 14 6 14 15 1-9 5-14 14-15-9-1-13-6-14-15Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3" />
+    <path d="M72 368c0 9-4 14-14 15 10 1 14 6 14 15 1-9 5-14 14-15-9-1-13-6-14-15Z" fill="#ff4c96" stroke="#071b4e" stroke-width="3" />
     <!-- Text -->
     <text x="280" y="379" text-anchor="middle" fill="#071b4e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="19" font-weight="900" letter-spacing="0.8">LANGES WOCHENENDE</text>
     <text x="280" y="400" text-anchor="middle" fill="#0a286f" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="800" letter-spacing="0.5">DO 29. JULI – SO 1. AUGUST 2027</text>
     <!-- Rechter Stern -->
-    <path d="M488 368c0 9-4 14-14 15 10 1 14 6 14 15 1-9 5-14 14-15-9-1-13-6-14-15Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3" />
+    <path d="M488 368c0 9-4 14-14 15 10 1 14 6 14 15 1-9 5-14 14-15-9-1-13-6-14-15Z" fill="#ff4c96" stroke="#071b4e" stroke-width="3" />
   </g>
 </svg>
