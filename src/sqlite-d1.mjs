@@ -55,6 +55,25 @@ export function openSqliteD1(databasePath = ":memory:") {
     prepare(sql) {
       return new SqliteD1Statement(sqlite, sql);
     },
+    async batch(statements) {
+      if (!statements.length) return [];
+      sqlite.exec("BEGIN");
+      try {
+        const results = statements.map((statement) => {
+          const info = sqlite.prepare(statement.sql).run(...statement.params);
+          return { success: true, meta: { changes: Number(info.changes ?? 0) } };
+        });
+        sqlite.exec("COMMIT");
+        return results;
+      } catch (error) {
+        try {
+          sqlite.exec("ROLLBACK");
+        } catch {
+          // Transaction may already be rolled back.
+        }
+        throw error;
+      }
+    },
     close() {
       sqlite.close();
     },

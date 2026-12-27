@@ -1,3 +1,5 @@
+import { createTodoBoard } from "./todos.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
@@ -6,10 +8,10 @@ let state = {
   overview: null,
   invitations: [],
   answers: [],
-  todos: [],
   content: {},
   photoAlbum: null,
   newsletter: null,
+  todoBoard: null,
 };
 
 function el(tag, className = "", text = "") {
@@ -63,13 +65,28 @@ function prefersReducedMotion() {
   return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 }
 
+const paneMeta = {
+  overview: { title: "Start", subtitle: "Überblick über Zusagen, Planung und letzte Aktivitäten." },
+  guests: { title: "Anmeldungen", subtitle: "Alle Gäste filtern, durchsuchen und im Seitenfenster bearbeiten." },
+  invitations: { title: "Einladungen", subtitle: "Persönliche Zugangscodes erzeugen, verwalten oder widerrufen." },
+  answers: { title: "Antworten", subtitle: "Rohübersicht aller eingegangenen Gästeantworten." },
+  newsletter: { title: "Newsletter", subtitle: "Nachrichten an Abonnenten schreiben, prüfen und versenden." },
+  todos: { title: "Todos", subtitle: "Karten per Ziehen und Ablegen organisieren, Listen verwalten und Checklisten pflegen." },
+  event: { title: "Festivaldaten", subtitle: "Termin, Ort, Hinweise und Anmeldeeinstellungen." },
+  content: { title: "Inhalte & Fotos", subtitle: "Texte der Start- und Gästeseite sowie Fotoalbum-Link pflegen." },
+  team: { title: "Team", subtitle: "Wer Zugriff auf den Adminbereich hat." },
+};
+
 function showPane(name) {
   $$(".tab").forEach((tab) => {
     const active = tab.dataset.tab === name;
     tab.classList.toggle("is-active", active);
     if (active) {
       tab.setAttribute("aria-current", "page");
-      $("#pane-title").textContent = tab.textContent;
+      const meta = paneMeta[name];
+      $("#pane-title").textContent = meta?.title || tab.querySelector(".nav-label")?.textContent || tab.textContent;
+      const subtitle = $("#pane-subtitle");
+      if (subtitle) subtitle.textContent = meta?.subtitle || "";
       tab.scrollIntoView({ block: "nearest", inline: "nearest" });
     } else tab.removeAttribute("aria-current");
   });
@@ -102,17 +119,192 @@ const foodLabels = {
   noch_offen: "Noch offen",
 };
 
-function renderBars(containerSelector, counts, labels) {
+function renderBars(containerSelector, counts, labels, metaSelector) {
   const values = Object.keys(labels).map((key) => Number(counts?.[key] || 0));
+  const total = values.reduce((sum, v) => sum + v, 0);
   const max = Math.max(1, ...values);
+  if (metaSelector) {
+    const meta = $(metaSelector);
+    if (meta) meta.textContent = total ? `${total} Antworten` : "Noch keine Daten";
+  }
   $(containerSelector).replaceChildren(
     ...Object.values(labels).map((label, index) => {
+      const count = values[index];
+      const pct = total ? Math.round((count / total) * 100) : 0;
       const li = el("li");
       const bar = el("progress");
       bar.max = max;
-      bar.value = values[index];
+      bar.value = count;
       bar.setAttribute("aria-label", label);
-      li.append(el("span", "", label), bar, el("strong", "", String(values[index])));
+      const metric = el("strong");
+      metric.append(document.createTextNode(`${count} `));
+      metric.append(el("span", "bar-pct", `${pct}%`));
+      li.append(el("span", "", label), bar, metric);
+      return li;
+    }),
+  );
+}
+
+function setNavCount(id, count) {
+  const node = $(id);
+  if (!node) return;
+  const value = Number(count || 0);
+  node.textContent = String(value);
+  node.hidden = value <= 0;
+}
+
+function renderTrendChart(invitations) {
+  const container = $("#trend-chart");
+  const meta = $("#trend-meta");
+  if (!container) return;
+  container.replaceChildren();
+
+  const accepted = (invitations || [])
+    .filter((item) => !item.revoked_at && item.attendance === "zugesagt")
+    .map((item) => {
+      const ts = item.registration_updated_at || item.updated_at || item.created_at;
+      const date = ts ? new Date(ts) : null;
+      return date && !Number.isNaN(date.getTime())
+        ? { date, people: Math.max(1, Number(item.adults || 1) + Number(item.children || 0)) }
+        : null;
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.date - b.date);
+
+  const totalPeople = accepted.reduce((sum, entry) => sum + entry.people, 0);
+  if (meta) meta.textContent = accepted.length ? `${totalPeople} Personen · ${accepted.length} ${accepted.length === 1 ? "Zusage" : "Zusagen"}` : "Noch keine Zusagen";
+
+  const summary = el("div", "trend-summary");
+  summary.append(
+    el("strong", "", `${totalPeople} ${totalPeople === 1 ? "Person" : "Personen"}`),
+    el("span", "", accepted.length ? "kumulierte Zusagen über Zeit" : "Sobald Gäste zusagen, erscheint hier der Verlauf."),
+  );
+  container.append(summary);
+
+  if (!accepted.length) {
+    container.append(el("p", "trend-empty", "Aktuell liegen noch keine bestätigten Zusagen vor."));
+    return;
+  }
+
+  // Group cumulative people by day.
+  const byDay = new Map();
+  for (const entry of accepted) {
+    const key = entry.date.toISOString().slice(0, 10);
+    byDay.set(key, (byDay.get(key) || 0) + entry.people);
+  }
+  const dayKeys = [...byDay.keys()].sort();
+  let running = 0;
+  const points = dayKeys.map((key) => {
+    running += byDay.get(key);
+    return { key, label: new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit" }).format(new Date(`${key}T12:00:00Z`)), value: running };
+  });
+  if (points.length === 1) {
+    const prevDate = new Date(`${points[0].key}T12:00:00Z`);
+    prevDate.setUTCDate(prevDate.getUTCDate() - 1);
+    const prevLabel = new Intl.DateTimeFormat("de-DE", { day: "2-digit", month: "2-digit" }).format(prevDate);
+    points.unshift({ key: prevDate.toISOString().slice(0, 10), label: prevLabel, value: 0 });
+  }
+
+  const ns = "http://www.w3.org/2000/svg";
+  const svgEl = (tag, attrs = {}) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+  const width = 560;
+  const height = 148;
+  const padL = 34;
+  const padR = 14;
+  const padT = 12;
+  const padB = 26;
+  const chartW = width - padL - padR;
+  const chartH = height - padT - padB;
+  const maxVal = Math.max(4, ...points.map((p) => p.value));
+  const yMax = Math.ceil(maxVal / 2) * 2;
+
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "trend-svg", role: "img", "aria-label": "Verlauf der zugesagten Personen" });
+  const defs = svgEl("defs");
+  const grad = svgEl("linearGradient", { id: "trend-area-grad", x1: "0", y1: "0", x2: "0", y2: "1" });
+  grad.append(svgEl("stop", { offset: "0%", "stop-color": "#5469d4", "stop-opacity": "0.18" }));
+  grad.append(svgEl("stop", { offset: "100%", "stop-color": "#5469d4", "stop-opacity": "0" }));
+  defs.append(grad);
+  svg.append(defs);
+
+  // Horizontal gridlines (0, 50%, 100%).
+  for (const ratio of [0, 0.5, 1]) {
+    const y = padT + chartH - ratio * chartH;
+    svg.append(svgEl("line", { x1: padL, y1: y, x2: width - padR, y2: y, class: "trend-grid" }));
+    const lbl = svgEl("text", { x: padL - 8, y: y + 3.5, "text-anchor": "end", class: "trend-axis-text" });
+    lbl.textContent = String(Math.round(yMax * ratio));
+    svg.append(lbl);
+  }
+
+  const coords = points.map((p, idx) => ({
+    ...p,
+    x: padL + (points.length === 1 ? chartW : (idx / (points.length - 1)) * chartW),
+    y: padT + chartH - (p.value / yMax) * chartH,
+  }));
+
+  const lineD = coords.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+  const areaD = `${lineD} L${coords[coords.length - 1].x.toFixed(1)},${(padT + chartH).toFixed(1)} L${coords[0].x.toFixed(1)},${(padT + chartH).toFixed(1)} Z`;
+  svg.append(svgEl("path", { d: areaD, fill: "url(#trend-area-grad)" }));
+  svg.append(svgEl("path", { d: lineD, class: "trend-line" }));
+
+  const labelStep = Math.max(1, Math.ceil(coords.length / 6));
+  coords.forEach((p, idx) => {
+    const dot = svgEl("circle", { cx: p.x.toFixed(1), cy: p.y.toFixed(1), r: 3.5, class: "trend-dot" });
+    const tip = svgEl("title");
+    tip.textContent = `${p.label}: ${p.value} ${p.value === 1 ? "Person" : "Personen"}`;
+    dot.append(tip);
+    svg.append(dot);
+    if (idx === 0 || idx === coords.length - 1 || idx % labelStep === 0) {
+      const tx = svgEl("text", { x: p.x.toFixed(1), y: height - 6, "text-anchor": idx === 0 ? "start" : idx === coords.length - 1 ? "end" : "middle", class: "trend-axis-text" });
+      tx.textContent = p.label;
+      svg.append(tx);
+    }
+  });
+  container.append(svg);
+}
+
+const priorityOrder = { urgent: 0, high: 1, medium: 2, low: 3 };
+
+function renderOverviewTodos(snapshot) {
+  const list = $("#overview-todos");
+  if (!list) return;
+  const todos = snapshot?.todos || [];
+  const lists = snapshot?.lists || [];
+  const listNames = new Map(lists.map((l) => [l.id, l.title]));
+  const open = todos
+    .filter((t) => t.status !== "done")
+    .sort((a, b) => {
+      const pa = priorityOrder[a.priority] ?? 2;
+      const pb = priorityOrder[b.priority] ?? 2;
+      if (pa !== pb) return pa - pb;
+      if (a.due_date && b.due_date) return a.due_date.localeCompare(b.due_date);
+      if (a.due_date) return -1;
+      if (b.due_date) return 1;
+      return 0;
+    });
+  setNavCount("#nav-count-todos", open.length);
+  if (!open.length) {
+    list.replaceChildren(el("li", "hint", "Keine offenen Aufgaben."));
+    return;
+  }
+  list.replaceChildren(
+    ...open.slice(0, 5).map((todo) => {
+      const li = el("li");
+      const btn = el("button", "overview-todo-row");
+      btn.type = "button";
+      btn.append(
+        el("span", `overview-todo-dot priority-${todo.priority || "medium"}`),
+        el("span", "overview-todo-title", todo.title),
+        el("span", "overview-todo-meta", todo.due_date ? todo.due_date : listNames.get(todo.status) || ""),
+      );
+      btn.addEventListener("click", () => {
+        showPane("todos");
+        state.todoBoard?.openCard(todo.id);
+      });
+      li.append(btn);
       return li;
     }),
   );
@@ -120,21 +312,24 @@ function renderBars(containerSelector, counts, labels) {
 
 function renderStats(stats, mailProvider) {
   const cards = [
-    ["Personen zugesagt", stats.acceptedPeople, `${stats.acceptedAdults} Erwachsene, ${stats.acceptedChildren} Kinder`],
-    ["Zusagen", stats.accepted, `${stats.declined} Absagen`],
-    ["Noch offen", stats.undecided, `${stats.invitations} Adressen insgesamt`],
-    ["Schlafen vor Ort", stats.camping, "Zusagen mit Schlafplatz"],
+    ["Personen zugesagt", stats.acceptedPeople, `${stats.acceptedAdults} Erw., ${stats.acceptedChildren} Ki.`, () => { state.guestFilter = "zugesagt"; showPane("guests"); renderGuests(state.invitations); }],
+    ["Zusagen", stats.accepted, `${stats.declined} Absagen`, () => { state.guestFilter = "zugesagt"; showPane("guests"); renderGuests(state.invitations); }],
+    ["Noch offen", stats.undecided, `${stats.invitations} Adressen insgesamt`, () => { state.guestFilter = "noch_offen"; showPane("guests"); renderGuests(state.invitations); }],
+    ["Schlafen vor Ort", stats.camping, "Zusagen mit Schlafplatz", () => { state.guestFilter = "zugesagt"; showPane("guests"); renderGuests(state.invitations); }],
   ];
   $("#stats-grid").replaceChildren(
-    ...cards.map(([label, value, detail]) => {
-      const card = el("div", "kpi");
+    ...cards.map(([label, value, detail, onClick]) => {
+      const card = el("button", "kpi");
+      card.type = "button";
       card.append(el("small", "", label), el("strong", "", String(value)), el("span", "", detail));
+      card.addEventListener("click", onClick);
       return card;
     }),
   );
+  setNavCount("#nav-count-guests", stats.invitations);
 
-  renderBars("#sleeping-breakdown", stats.campingTypes, campingLabels);
-  renderBars("#food-breakdown", stats.foodTypes, foodLabels);
+  renderBars("#sleeping-breakdown", stats.campingTypes, campingLabels, "#sleeping-meta");
+  renderBars("#food-breakdown", stats.foodTypes, foodLabels, "#food-meta");
   $("#dietary-notes-summary").textContent = stats.dietaryNotesCount
     ? `${stats.dietaryNotesCount} mit Allergien oder Essenswünschen`
     : "";
@@ -155,12 +350,26 @@ const actionLabels = {
   invitation_revoked: "Einladung widerrufen",
   event_updated: "Festivaldaten geändert",
   content_updated: "Inhalte geändert",
+  todo_created: "Todo angelegt",
+  todo_updated: "Todo geändert",
+  todo_deleted: "Todo gelöscht",
+  todo_list_created: "Todo-Liste angelegt",
+  todo_list_updated: "Todo-Liste geändert",
+  todo_list_deleted: "Todo-Liste gelöscht",
   newsletter_sent: "Newsletter verschickt",
   newsletter_unsubscribed: "Newsletter abbestellt",
 };
 
+function auditTone(action) {
+  if (/failed|revoked|deleted/.test(action)) return "is-warn";
+  if (/login|sent|created|updated/.test(action)) return "is-ok";
+  return "";
+}
+
 function renderAudit(entries) {
   const list = $("#audit-list");
+  const meta = $("#audit-meta");
+  if (meta) meta.textContent = entries.length ? `Letzte ${entries.length} Einträge` : "";
   if (!entries.length) {
     list.replaceChildren(el("li", "hint", "Noch keine Aktivitäten."));
     return;
@@ -168,7 +377,10 @@ function renderAudit(entries) {
   list.replaceChildren(
     ...entries.map((entry) => {
       const li = el("li");
+      const dot = el("span", `activity-dot ${auditTone(entry.action)}`.trim());
+      dot.setAttribute("aria-hidden", "true");
       li.append(
+        dot,
         el("strong", "", actionLabels[entry.action] || entry.action),
         el("span", "", entry.actor),
         el("time", "", fmtDate(entry.created_at)),
@@ -445,46 +657,6 @@ function renderAnswers(answers) {
   }
 }
 
-const todoStatusLabels = { open: "Offen", doing: "In Arbeit", done: "Erledigt" };
-const todoPriorityLabels = { low: "Niedrig", medium: "Mittel", high: "Hoch", urgent: "Dringend" };
-
-function renderTodos(todos) {
-  state.todos = todos || [];
-  const board = $("#todo-board");
-  if (!board) return;
-  board.replaceChildren();
-  for (const status of ["open", "doing", "done"]) {
-    const column = el("section", `todo-column todo-column-${status}`);
-    const heading = el("h3", "", `${todoStatusLabels[status]} (${state.todos.filter((t) => t.status === status).length})`);
-    column.append(heading);
-    const items = state.todos.filter((t) => t.status === status);
-    if (!items.length) column.append(el("p", "hint", "Keine Karten."));
-    for (const todo of items) {
-      const card = el("button", `todo-card priority-${todo.priority}`);
-      card.type = "button";
-      card.dataset.todoId = todo.id;
-      card.append(el("strong", "", todo.title));
-      const meta = [todo.assignee, todo.due_date ? `fällig ${todo.due_date}` : "", todoPriorityLabels[todo.priority] || todo.priority]
-        .filter(Boolean)
-        .join(" · ");
-      if (meta) card.append(el("span", "todo-meta", meta));
-      column.append(card);
-    }
-    board.append(column);
-  }
-}
-
-function openTodoDialog(todo) {
-  const dialog = $("#todo-dialog");
-  if (!dialog) return;
-  if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
-  state.editingTodo = todo;
-  const form = $("#todo-edit-form");
-  for (const key of ["title", "assignee", "due_date", "status", "priority", "details"]) {
-    if (form.elements[key]) form.elements[key].value = todo[key] ?? "";
-  }
-}
-
 function fillNewsletter(recipientsCount, log, mailProvider) {
   const hint = $("#newsletter-recipient-hint");
   if (hint) hint.textContent = `Empfänger: ${recipientsCount} · Versand über ${mailProvider || "keinen Anbieter"}`;
@@ -519,6 +691,7 @@ async function loadSubscribers() {
   body.replaceChildren();
   const active = subscribers.filter((s) => s.newsletter === "on" && !s.revoked_at).length;
   $("#subscribers-count").textContent = `${active} ${active === 1 ? "Abonnent" : "Abonnenten"}`;
+  setNavCount("#nav-count-newsletter", active);
   for (const item of subscribers) {
     const tr = el("tr");
     tr.append(el("td", "mono", item.email), el("td", "", item.name || "–"));
@@ -656,12 +829,11 @@ async function refresh() {
     ]);
     const optional = await Promise.allSettled([
       api("/admin/api/answers"),
-      api("/admin/api/todos"),
       api(`/admin/api/newsletter?audience=${encodeURIComponent($("#newsletter-audience")?.value || "all")}`),
     ]);
-    const optionalLabels = ["Antworten", "Todos", "Newsletter"];
+    const optionalLabels = ["Antworten", "Newsletter"];
     const optionalErrors = [];
-    const [answersRes, todosRes, newsletterRes] = optional.map((result, index) => {
+    const [answersRes, newsletterRes] = optional.map((result, index) => {
       if (result.status === "fulfilled") return result.value;
       optionalErrors.push(`${optionalLabels[index]}: ${result.reason?.message || "Laden fehlgeschlagen"}`);
       return null;
@@ -670,19 +842,40 @@ async function refresh() {
     state.invitations = invitations.invitations;
     state.me = { email: overview.email, role: overview.role, isOwner: Boolean(overview.isOwner), authMethod: overview.authMethod };
     state.answers = answersRes?.answers || [];
-    state.todos = todosRes?.todos || [];
     state.newsletter = newsletterRes || { recipientsCount: 0, log: [], mailProvider: overview.mailProvider };
     $("#admin-identity").textContent = overview.email;
+    const rolePill = $("#admin-role-pill");
+    if (rolePill) {
+      rolePill.textContent = overview.isOwner ? "Super-Admin" : "Admin";
+      rolePill.hidden = false;
+    }
     $("#admin-loading").hidden = true;
     $("#admin-denied").hidden = true;
     $("#admin-app").hidden = false;
     $("#side-nav").hidden = false;
     renderStats(overview.stats, overview.mailProvider);
+    renderTrendChart(invitations.invitations);
     renderAudit(overview.audit);
     renderGuests(invitations.invitations);
     renderInvitations(invitations.invitations);
     renderAnswers(state.answers);
-    renderTodos(state.todos);
+    if (!state.todoBoard) {
+      state.todoBoard = createTodoBoard({
+        api,
+        el,
+        setMessage,
+        getActorSuggestions: () => [
+          state.me?.email,
+          ...(state.overview?.admins || []).filter((admin) => admin.active).map((admin) => admin.email),
+        ],
+        onChange: (snapshot) => renderOverviewTodos(snapshot),
+      });
+    }
+    try {
+      await state.todoBoard.refresh();
+    } catch (error) {
+      optionalErrors.push(`Todos: ${error.message || "Laden fehlgeschlagen"}`);
+    }
     fillEventForm(overview.event);
     // Editor-Inhalte nur beim ersten Laden bzw. nach dem Speichern füllen,
     // sonst gehen ungespeicherte Eingaben bei jedem refresh() verloren.
@@ -964,83 +1157,6 @@ $("#content-image-insert")?.addEventListener("click", () => {
   setMessage("#image-message", "Bild eingefügt. Mit „Inhalte speichern“ übernehmen.", "ok");
 });
 
-$("#todo-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const data = Object.fromEntries(new FormData(form).entries());
-  setMessage("#todo-message", "");
-  try {
-    await api("/admin/api/todos", { method: "POST", body: JSON.stringify(data) });
-    form.reset();
-    setMessage("#todo-message", "Todo-Karte angelegt.");
-    const todos = await api("/admin/api/todos");
-    renderTodos(todos.todos);
-  } catch (error) {
-    setMessage("#todo-message", error.message, "error");
-  }
-});
-
-$("#todo-board")?.addEventListener("click", (event) => {
-  const card = event.target.closest("[data-todo-id]");
-  if (!card) return;
-  const todo = state.todos.find((item) => item.id === card.dataset.todoId);
-  if (todo) openTodoDialog(todo);
-});
-
-$("#todo-new")?.addEventListener("click", () => {
-  const form = $("#todo-form");
-  if (!form) return;
-  setMessage("#todo-message", "");
-  form.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
-  const titleInput = form.querySelector('[name="title"]');
-  if (titleInput) titleInput.focus({ preventScroll: true });
-});
-
-$("#todo-edit-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const data = Object.fromEntries(new FormData(form).entries());
-  const todo = state.editingTodo;
-  if (!todo) return;
-  try {
-    const result = await api(`/admin/api/todos/${todo.id}`, { method: "PATCH", body: JSON.stringify(data) });
-    $("#todo-dialog").close();
-    const todos = await api("/admin/api/todos");
-    renderTodos(todos.todos);
-    const info = $("#todo-message");
-    if (info) {
-      info.textContent = "Todo aktualisiert.";
-      info.className = "alert alert-ok";
-      info.hidden = false;
-    }
-    return result;
-  } catch (error) {
-    const info = $("#todo-message");
-    if (info) {
-      info.textContent = error.message;
-      info.className = "alert alert-error";
-      info.hidden = false;
-    }
-  }
-});
-
-$("#todo-dialog-close")?.addEventListener("click", () => {
-  $("#todo-dialog")?.close();
-});
-
-$("#todo-delete")?.addEventListener("click", async () => {
-  const todo = state.editingTodo;
-  if (!todo || !confirm("Todo-Karte wirklich löschen?")) return;
-  try {
-    await api(`/admin/api/todos/${todo.id}`, { method: "DELETE" });
-    $("#todo-dialog").close();
-    const todos = await api("/admin/api/todos");
-    renderTodos(todos.todos);
-  } catch (error) {
-    setMessage("#todo-message", error.message, "error");
-  }
-});
-
 $("#newsletter-preview-button")?.addEventListener("click", async () => {
   const form = $("#newsletter-form");
   const data = Object.fromEntries(new FormData(form).entries());
@@ -1161,6 +1277,172 @@ function guardRichEditors() {
 }
 
 guardRichEditors();
+
+// ---------------------------------------------------------------------------
+// Global quick search (Stripe-style command bar: `/` or `⌘K`)
+// ---------------------------------------------------------------------------
+
+const globalSearchInput = $("#global-search");
+const globalSearchResults = $("#global-search-results");
+let globalSearchMatches = [];
+let globalSearchIndex = -1;
+
+function closeGlobalSearch() {
+  if (!globalSearchResults || !globalSearchInput) return;
+  globalSearchResults.hidden = true;
+  globalSearchInput.setAttribute("aria-expanded", "false");
+  globalSearchMatches = [];
+  globalSearchIndex = -1;
+}
+
+function buildGlobalMatches(rawQuery) {
+  const query = rawQuery.trim().toLowerCase();
+  if (!query) return [];
+  const groups = [];
+
+  const guestHits = (state.invitations || [])
+    .filter((item) =>
+      [item.display_name, item.name, item.email, item.food_notes, item.notes]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(query),
+    )
+    .slice(0, 5)
+    .map((item) => ({
+      title: item.display_name || item.name || item.email,
+      subtitle: item.email,
+      tag: item.revoked_at ? "widerrufen" : item.attendance === "zugesagt" ? "zugesagt" : item.attendance === "abgesagt" ? "abgesagt" : "offen",
+      run: () => {
+        state.guestFilter = "all";
+        const field = $("#guest-search");
+        if (field) field.value = item.email || "";
+        showPane("guests");
+        renderGuests(state.invitations);
+      },
+    }));
+  if (guestHits.length) groups.push({ label: "Anmeldungen", items: guestHits });
+
+  const todoSnapshot = state.todoBoard?.getSnapshot?.() || { todos: [], lists: [] };
+  const listNames = new Map((todoSnapshot.lists || []).map((l) => [l.id, l.title]));
+  const todoHits = (todoSnapshot.todos || [])
+    .filter((t) => `${t.title} ${t.details || ""} ${t.assignee || ""}`.toLowerCase().includes(query))
+    .slice(0, 5)
+    .map((t) => ({
+      title: t.title,
+      subtitle: t.assignee ? `Zuständig: ${t.assignee}` : t.due_date ? `Fällig ${t.due_date}` : "Todo-Karte",
+      tag: listNames.get(t.status) || "Todo",
+      run: () => {
+        showPane("todos");
+        state.todoBoard?.openCard(t.id);
+      },
+    }));
+  if (todoHits.length) groups.push({ label: "Todos", items: todoHits });
+
+  const pageHits = Object.entries(paneMeta)
+    .filter(([, meta]) => `${meta.title} ${meta.subtitle}`.toLowerCase().includes(query))
+    .slice(0, 4)
+    .map(([key, meta]) => ({
+      title: meta.title,
+      subtitle: meta.subtitle,
+      tag: "Bereich",
+      run: () => showPane(key),
+    }));
+  if (pageHits.length) groups.push({ label: "Bereiche", items: pageHits });
+
+  return groups;
+}
+
+function renderGlobalSearch() {
+  if (!globalSearchResults || !globalSearchInput) return;
+  const query = globalSearchInput.value;
+  if (!query.trim()) {
+    closeGlobalSearch();
+    return;
+  }
+  const groups = buildGlobalMatches(query);
+  globalSearchResults.replaceChildren();
+  globalSearchMatches = [];
+  globalSearchIndex = -1;
+
+  if (!groups.length) {
+    globalSearchResults.append(el("div", "search-empty", "Keine Treffer."));
+  } else {
+    for (const group of groups) {
+      globalSearchResults.append(el("div", "search-group-label", group.label));
+      for (const hit of group.items) {
+        const idx = globalSearchMatches.length;
+        globalSearchMatches.push(hit);
+        const btn = el("button", "search-result");
+        btn.type = "button";
+        btn.setAttribute("role", "option");
+        const textWrap = el("div");
+        textWrap.append(el("strong", "", hit.title), el("span", "", hit.subtitle));
+        btn.append(textWrap, el("span", "search-result-tag", hit.tag));
+        btn.addEventListener("click", () => {
+          hit.run();
+          globalSearchInput.value = "";
+          closeGlobalSearch();
+        });
+        btn.addEventListener("mouseenter", () => {
+          globalSearchIndex = idx;
+          $$(".search-result", globalSearchResults).forEach((n, i) => n.classList.toggle("is-selected", i === idx));
+        });
+        globalSearchResults.append(btn);
+      }
+    }
+  }
+  globalSearchResults.hidden = false;
+  globalSearchInput.setAttribute("aria-expanded", "true");
+}
+
+globalSearchInput?.addEventListener("input", renderGlobalSearch);
+globalSearchInput?.addEventListener("focus", () => {
+  if (globalSearchInput.value.trim()) renderGlobalSearch();
+});
+globalSearchInput?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeGlobalSearch();
+    globalSearchInput.blur();
+    return;
+  }
+  if (!globalSearchMatches.length) return;
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    globalSearchIndex = (globalSearchIndex + delta + globalSearchMatches.length) % globalSearchMatches.length;
+    $$(".search-result", globalSearchResults).forEach((n, i) => n.classList.toggle("is-selected", i === globalSearchIndex));
+    $$(".search-result", globalSearchResults)[globalSearchIndex]?.scrollIntoView({ block: "nearest" });
+  } else if (event.key === "Enter" && globalSearchIndex >= 0) {
+    event.preventDefault();
+    globalSearchMatches[globalSearchIndex].run();
+    globalSearchInput.value = "";
+    closeGlobalSearch();
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "k" && (event.metaKey || event.ctrlKey)) {
+    if (!$("#admin-app")?.hidden && globalSearchInput) {
+      event.preventDefault();
+      globalSearchInput.focus();
+      globalSearchInput.select();
+    }
+    return;
+  }
+  if (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    const tag = document.activeElement?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable) return;
+    if (!$("#admin-app")?.hidden && globalSearchInput) {
+      event.preventDefault();
+      globalSearchInput.focus();
+    }
+  }
+});
+
+document.addEventListener("click", (event) => {
+  if (!event.target.closest("#global-search-wrap")) closeGlobalSearch();
+});
 
 buildRichToolbars();
 refresh();

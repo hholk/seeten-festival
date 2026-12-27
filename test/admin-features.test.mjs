@@ -859,3 +859,228 @@ test("Newsletter: Anmeldung abonniert, Abmeldelink und Admin-Verwaltung wirken a
     await h.close();
   }
 });
+
+test("Todo-Board: Listen-CRUD verschiebt Karten beim Löschen und nummeriert neu", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const initial = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.equal(initial.status, 200);
+    assert.deepEqual(initial.data.lists.map((list) => [list.id, list.title]), [["open", "Offen"], ["doing", "In Arbeit"], ["done", "Erledigt"]]);
+    assert.ok(initial.data.labels.includes("important"));
+
+    const createdList = await request(h.base, "/admin/api/todo-lists", {
+      method: "POST",
+      headers: owner,
+      body: { title: "  Bühne & Technik  " },
+    });
+    assert.equal(createdList.status, 201);
+    const listId = createdList.data.list.id;
+    assert.equal(createdList.data.list.title, "Bühne & Technik");
+
+    const card = await request(h.base, "/admin/api/todos", {
+      method: "POST",
+      headers: owner,
+      body: { title: "Mikrofone prüfen", status: listId },
+    });
+    assert.equal(card.status, 201);
+    assert.equal(card.data.todo.status, listId);
+
+    const renamed = await request(h.base, `/admin/api/todo-lists/${listId}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { title: "Technik" },
+    });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.data.list.title, "Technik");
+
+    // Nach links verschieben: Position wird persistiert und die Reihenfolge bleibt stabil.
+    const movedList = await request(h.base, `/admin/api/todo-lists/${listId}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { position: 1 },
+    });
+    assert.equal(movedList.status, 200);
+    const afterMove = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.deepEqual(afterMove.data.lists.map((list) => list.id), ["open", listId, "doing", "done"]);
+
+    const deleted = await request(h.base, `/admin/api/todo-lists/${listId}`, { method: "DELETE", headers: owner });
+    assert.equal(deleted.status, 200);
+    assert.equal(deleted.data.movedCards, 1);
+    assert.equal(deleted.data.targetListId, "open");
+    const afterDelete = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.deepEqual(afterDelete.data.lists.map((list) => list.id), ["open", "doing", "done"]);
+    assert.equal(afterDelete.data.todos.length, 1);
+    assert.equal(afterDelete.data.todos[0].status, "open");
+    assert.equal(afterDelete.data.todos[0].title, "Mikrofone prüfen");
+
+    // Letzte Liste darf nicht gelöscht werden.
+    for (const id of ["doing", "done"]) {
+      assert.equal((await request(h.base, `/admin/api/todo-lists/${id}`, { method: "DELETE", headers: owner })).status, 200);
+    }
+    const last = await request(h.base, "/admin/api/todo-lists/open", { method: "DELETE", headers: owner });
+    assert.equal(last.status, 400);
+
+    // Validierung: leerer Name, unbekannte Liste, falscher Typ.
+    assert.equal((await request(h.base, "/admin/api/todo-lists", { method: "POST", headers: owner, body: { title: " " } })).status, 400);
+    assert.equal((await request(h.base, "/admin/api/todo-lists", { method: "POST", headers: owner, body: { title: "x".repeat(200) } })).data.list.title.length, 60);
+    assert.equal((await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "Geist", status: "gibt-es-nicht" } })).status, 400);
+    assert.equal((await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "Kaputt", labels: ["hacker"] } })).status, 400);
+    assert.equal((await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "Kaputt", priority: "extreme" } })).status, 400);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Todo-Board: Verschieben, Reihenfolge, Labels und Checkliste werden persistiert", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const a = await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "A" } });
+    const b = await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "B" } });
+    const c = await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "C" } });
+    assert.deepEqual([a.data.todo.position, b.data.todo.position, c.data.todo.position], [0, 1, 2]);
+
+    // B nach oben in Offen verschieben.
+    const reordered = await request(h.base, `/admin/api/todos/${b.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { position: 0 },
+    });
+    assert.equal(reordered.status, 200);
+    assert.equal(reordered.data.todo.position, 0);
+    let listing = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.deepEqual(listing.data.todos.filter((todo) => todo.status === "open").map((todo) => todo.title), ["B", "A", "C"]);
+
+    // A nach In Arbeit an Position 0, Labels und Checkliste dazu.
+    const withExtras = await request(h.base, `/admin/api/todos/${a.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: {
+        status: "doing",
+        position: 0,
+        labels: ["important", "food", "important"],
+        checklist: [
+          { text: "  Einkauf  ", done: true },
+          { text: "Kochen", done: false },
+        ],
+      },
+    });
+    assert.equal(withExtras.status, 200);
+    assert.deepEqual(withExtras.data.todo.labels, ["important", "food"]);
+    assert.deepEqual(withExtras.data.todo.checklist.map((item) => [item.text, item.done]), [["Einkauf", true], ["Kochen", false]]);
+    const firstChecklistId = withExtras.data.todo.checklist[0].id;
+
+    // C in dieselbe Liste an Position 1 einschieben: A, C; alte Liste bleibt B.
+    await request(h.base, `/admin/api/todos/${c.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { status: "doing", position: 1 },
+    });
+    listing = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.deepEqual(listing.data.todos.filter((todo) => todo.status === "doing").map((todo) => todo.title), ["A", "C"]);
+    assert.deepEqual(listing.data.todos.filter((todo) => todo.status === "open").map((todo) => [todo.title, todo.position]), [["B", 0]]);
+
+    // Checkliste aktualisieren: erster Punkt bleibt (ID stabil), zweiter gelöscht, dritter neu.
+    const updated = await request(h.base, `/admin/api/todos/${a.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { checklist: [{ id: firstChecklistId, text: "Einkauf", done: false }, { text: "Tisch decken", done: true }] },
+    });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.todo.checklist.length, 2);
+    assert.equal(updated.data.todo.checklist[0].id, firstChecklistId);
+    assert.equal(updated.data.todo.checklist[0].done, false);
+    assert.equal(updated.data.todo.checklist[1].text, "Tisch decken");
+
+    // Ungültige Eingaben werden abgelehnt, ohne den Bestand zu verändern.
+    const badChecklist = await request(h.base, `/admin/api/todos/${a.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { checklist: "keine Liste" },
+    });
+    assert.equal(badChecklist.status, 400);
+    const emptyItem = await request(h.base, `/admin/api/todos/${a.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { checklist: [{ text: "   " }] },
+    });
+    assert.equal(emptyItem.status, 400);
+
+    // Karte löschen entfernt auch die Checklisten-Einträge und lässt Geschwister lückenlos zurück.
+    await request(h.base, `/admin/api/todos/${a.data.todo.id}`, { method: "DELETE", headers: owner });
+    listing = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.deepEqual(listing.data.todos.filter((todo) => todo.status === "doing").map((todo) => [todo.title, todo.position]), [["C", 0]]);
+    const remaining = await h.server.appDb
+      .prepare("SELECT COUNT(*) AS count FROM todo_checklist_items WHERE todo_id = ?")
+      .bind(a.data.todo.id)
+      .first();
+    assert.equal(Number(remaining.count), 0);
+
+    // Audit-Log dokumentiert Anlegen und Löschen.
+    const audit = await request(h.base, "/admin/api/audit", { headers: owner });
+    assert.equal(audit.status, 200);
+    const actions = (audit.data.audit || []).map((entry) => entry.action);
+    assert.ok(actions.includes("todo_created"));
+    assert.ok(actions.includes("todo_deleted"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("Migration 0004 erhält bestehende Todo-Karten und entfernt den Status-CHECK", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "seeten-todo-migration-"));
+  const dbPath = join(dir, "legacy.sqlite");
+  try {
+    // Datenbank auf Stand vor 0004 bringen.
+    const { DatabaseSync } = await import("node:sqlite");
+    const { readFileSync } = await import("node:fs");
+    const raw = new DatabaseSync(dbPath);
+    raw.exec("PRAGMA foreign_keys = ON");
+    raw.exec("CREATE TABLE local_migrations (name TEXT PRIMARY KEY)");
+    for (const name of ["0001_init.sql", "0002_admin_features.sql", "0003_party_newsletter.sql"]) {
+      raw.exec(readFileSync(new URL(`../migrations/${name}`, import.meta.url), "utf8"));
+      raw.prepare("INSERT INTO local_migrations (name) VALUES (?)").run(name);
+    }
+    const insert = raw.prepare(
+      "INSERT INTO todos (id, title, assignee, due_date, status, details, priority, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    insert.run("11111111-1111-4111-8111-111111111111", "Alt offen", "Max", null, "open", "Details", "high", "owner@example.test", "2026-01-01T10:00:00.000Z", "2026-01-01T10:00:00.000Z");
+    insert.run("22222222-2222-4222-8222-222222222222", "Alt erledigt", "", "2026-02-01", "done", "", "low", "owner@example.test", "2026-01-02T10:00:00.000Z", "2026-01-02T10:00:00.000Z");
+    // Der alte CHECK lehnt fremde Statuswerte ab.
+    assert.throws(() => insert.run("33333333-3333-4333-8333-333333333333", "Alt kaputt", "", null, "custom", "", "medium", "x", "2026-01-03", "2026-01-03"));
+    raw.close();
+
+    const migrated = openSqliteD1(dbPath);
+    const lists = migrated.sqlite.prepare("SELECT id, title, position FROM todo_lists ORDER BY position").all();
+    assert.deepEqual(lists.map((list) => list.id), ["open", "doing", "done"]);
+    const rows = migrated.sqlite.prepare("SELECT id, title, assignee, due_date, status, details, priority, labels, position FROM todos ORDER BY created_at").all();
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].title, "Alt offen");
+    assert.equal(rows[0].assignee, "Max");
+    assert.equal(rows[0].priority, "high");
+    assert.equal(rows[0].status, "open");
+    assert.equal(rows[0].labels, "[]");
+    assert.equal(rows[1].title, "Alt erledigt");
+    assert.equal(rows[1].status, "done");
+    assert.equal(rows[1].due_date, "2026-02-01");
+
+    // Neuer Status ist jetzt ohne CHECK erlaubt und bestehende Karten sind unverändert.
+    migrated.sqlite
+      .prepare("INSERT INTO todos (id, title, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run("44444444-4444-4444-8444-444444444444", "Neu", "list-xyz", "owner@example.test", "2026-01-04", "2026-01-04");
+    const count = migrated.sqlite.prepare("SELECT COUNT(*) AS count FROM todos").get();
+    assert.equal(Number(count.count), 3);
+    migrated.close();
+
+    // Erneutes Öffnen führt 0004 nicht noch einmal aus.
+    const again = openSqliteD1(dbPath);
+    assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM todos").get().count), 3);
+    assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM local_migrations").get().count), 4);
+    again.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -532,106 +532,509 @@ export async function listAnswers(db) {
   }));
 }
 
-const TODO_STATUSES = new Set(["open", "doing", "done"]);
-const TODO_PRIORITIES = new Set(["low", "medium", "high", "urgent"]);
+export const TODO_PRIORITIES = ["low", "medium", "high", "urgent"];
+export const TODO_LABELS = ["important", "logistics", "food", "music", "helpers", "budget"];
+const TODO_PRIORITY_SET = new Set(TODO_PRIORITIES);
+const TODO_LABEL_SET = new Set(TODO_LABELS);
+const TODO_MAX_LISTS = 20;
+const TODO_MAX_CHECKLIST = 100;
 
-function normalizeTodoInput(patch, current = {}) {
-  const title = sanitizeText(patch.title ?? current.title ?? "", 160);
-  if (!title) return { ok: false, error: "Titel fehlt." };
-  const status = TODO_STATUSES.has(patch.status) ? patch.status : current.status || "open";
-  const priority = TODO_PRIORITIES.has(patch.priority) ? patch.priority : current.priority || "medium";
-  let dueDate = null;
-  const rawDue = patch.due_date ?? patch.dueDate ?? current.due_date;
-  if (rawDue) {
-    const text = String(rawDue).trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-      return { ok: false, error: "Fälligkeitsdatum muss JJJJ-MM-TT sein." };
-    }
-    const parsed = new Date(`${text}T00:00:00.000Z`);
-    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
-      return { ok: false, error: "Fälligkeitsdatum ist kein gültiges Datum." };
-    }
-    dueDate = text;
+async function runStatements(db, statements) {
+  if (!statements.length) return;
+  if (typeof db.batch === "function") {
+    await db.batch(statements);
+    return;
   }
+  for (const statement of statements) await statement.run();
+}
+
+function parseLabels(raw) {
+  if (Array.isArray(raw)) return raw.filter((key) => TODO_LABEL_SET.has(key));
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((key) => TODO_LABEL_SET.has(key)) : [];
+  } catch {
+    return [];
+  }
+}
+
+function normalizeChecklist(raw, existing = []) {
+  if (raw === undefined) return { ok: true, items: existing, changed: false };
+  if (!Array.isArray(raw)) return { ok: false, error: "Checkliste muss eine Liste sein." };
+  if (raw.length > TODO_MAX_CHECKLIST) return { ok: false, error: "Zu viele Checklisten-Einträge." };
+  const existingIds = new Set(existing.map((item) => item.id));
+  const seen = new Set();
+  const items = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { ok: false, error: "Checklisten-Eintrag ist ungültig." };
+    }
+    const text = sanitizeText(entry.text ?? entry.title ?? "", 200);
+    if (!text) return { ok: false, error: "Checklisten-Eintrag braucht einen Text." };
+    let itemId = typeof entry.id === "string" && existingIds.has(entry.id) && !seen.has(entry.id) ? entry.id : crypto.randomUUID();
+    while (seen.has(itemId)) itemId = crypto.randomUUID();
+    seen.add(itemId);
+    items.push({
+      id: itemId,
+      text,
+      done: entry.done === true || entry.done === 1 || entry.done === "1" ? 1 : 0,
+      position: items.length,
+    });
+  }
+  return { ok: true, items, changed: true };
+}
+
+function normalizeLabels(raw, current = []) {
+  if (raw === undefined) return { ok: true, labels: current };
+  if (!Array.isArray(raw)) return { ok: false, error: "Labels müssen eine Liste sein." };
+  const labels = [];
+  for (const entry of raw) {
+    const key = typeof entry === "string" ? entry.trim() : "";
+    if (!TODO_LABEL_SET.has(key)) return { ok: false, error: "Unbekanntes Label." };
+    if (!labels.includes(key)) labels.push(key);
+  }
+  return { ok: true, labels };
+}
+
+function normalizeDueDate(raw) {
+  if (raw === null || raw === undefined || raw === "") return { ok: true, value: null };
+  const text = String(raw).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    return { ok: false, error: "Fälligkeitsdatum muss JJJJ-MM-TT sein." };
+  }
+  const parsed = new Date(`${text}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
+    return { ok: false, error: "Fälligkeitsdatum ist kein gültiges Datum." };
+  }
+  return { ok: true, value: text };
+}
+
+function todoRowToJson(row, checklist = []) {
+  if (!row) return null;
   return {
-    ok: true,
-    todo: {
-      title,
-      assignee: sanitizeText(patch.assignee ?? current.assignee ?? "", 80),
-      due_date: dueDate,
-      status,
-      details: sanitizeText(patch.details ?? current.details ?? "", 2000),
-      priority,
-    },
+    id: row.id,
+    title: row.title,
+    assignee: row.assignee || "",
+    due_date: row.due_date || null,
+    status: row.status,
+    details: row.details || "",
+    priority: row.priority || "medium",
+    labels: parseLabels(row.labels),
+    position: Number(row.position || 0),
+    checklist: checklist.map((item) => ({
+      id: item.id,
+      text: item.text,
+      done: Boolean(item.done),
+      position: Number(item.position || 0),
+    })),
+    created_by: row.created_by,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
   };
+}
+
+async function checklistByTodo(db, todoIds) {
+  const map = new Map();
+  if (!todoIds.length) return map;
+  const placeholders = todoIds.map(() => "?").join(",");
+  const { results } = await db
+    .prepare(
+      `SELECT id, todo_id, text, done, position FROM todo_checklist_items
+       WHERE todo_id IN (${placeholders}) ORDER BY position ASC, created_at ASC, id ASC`,
+    )
+    .bind(...todoIds)
+    .all();
+  for (const row of results || []) {
+    if (!map.has(row.todo_id)) map.set(row.todo_id, []);
+    map.get(row.todo_id).push(row);
+  }
+  return map;
+}
+
+export async function listTodoLists(db) {
+  const { results } = await db
+    .prepare("SELECT id, title, position, created_at, updated_at FROM todo_lists ORDER BY position ASC, created_at ASC, id ASC")
+    .all();
+  return (results || []).map((row) => ({ ...row, position: Number(row.position || 0) }));
 }
 
 export async function listTodos(db) {
   const { results } = await db
     .prepare(
-      `SELECT id, title, assignee, due_date, status, details, priority, created_by, created_at, updated_at
-       FROM todos ORDER BY CASE status WHEN 'doing' THEN 0 WHEN 'open' THEN 1 ELSE 2 END, due_date IS NULL, due_date ASC, created_at DESC`,
+      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at
+       FROM todos ORDER BY position ASC, created_at ASC, id ASC`,
     )
     .all();
-  return results || [];
+  const rows = results || [];
+  const checklists = await checklistByTodo(db, rows.map((row) => row.id));
+  return rows.map((row) => todoRowToJson(row, checklists.get(row.id)));
 }
 
 export async function findTodoById(db, id) {
-  return db.prepare("SELECT * FROM todos WHERE id = ?").bind(id).first();
+  const row = await db
+    .prepare(
+      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at
+       FROM todos WHERE id = ?`,
+    )
+    .bind(id)
+    .first();
+  if (!row) return null;
+  const checklists = await checklistByTodo(db, [row.id]);
+  return todoRowToJson(row, checklists.get(row.id));
+}
+
+async function listExists(db, id) {
+  return Boolean(await db.prepare("SELECT 1 FROM todo_lists WHERE id = ?").bind(id).first());
+}
+
+function normalizeTodoInput(patch, current = null) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return { ok: false, error: "Ungültige Todo-Daten." };
+  }
+  const title = sanitizeText(patch.title ?? current?.title ?? "", 160);
+  if (!title) return { ok: false, error: "Titel fehlt." };
+
+  const rawStatus = patch.status ?? patch.list_id ?? patch.listId ?? current?.status ?? "open";
+  const status = String(rawStatus);
+
+  const rawPriority = patch.priority ?? current?.priority ?? "medium";
+  const priority = String(rawPriority);
+  if (!TODO_PRIORITY_SET.has(priority)) return { ok: false, error: "Unbekannte Priorität." };
+
+  const due = normalizeDueDate(patch.due_date ?? patch.dueDate ?? current?.due_date ?? null);
+  if (!due.ok) return due;
+
+  const labels = normalizeLabels(patch.labels, current ? parseLabels(current.labels) : []);
+  if (!labels.ok) return labels;
+
+  let position = null;
+  const rawPosition = patch.position;
+  if (rawPosition !== undefined && rawPosition !== null && rawPosition !== "") {
+    const parsed = Number(rawPosition);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 10000) {
+      return { ok: false, error: "Ungültige Position." };
+    }
+    position = parsed;
+  }
+
+  return {
+    ok: true,
+    todo: {
+      title,
+      assignee: sanitizeText(patch.assignee ?? current?.assignee ?? "", 80),
+      due_date: due.value,
+      status,
+      details: sanitizeText(patch.details ?? current?.details ?? "", 2000),
+      priority,
+      labels: labels.labels,
+      position,
+    },
+  };
 }
 
 export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
   const normalized = normalizeTodoInput(patch);
   if (!normalized.ok) return normalized;
+  const listId = normalized.todo.status;
+  if (!(await listExists(db, listId))) return { ok: false, error: "Liste nicht gefunden." };
+  const checklist = normalizeChecklist(patch.checklist, []);
+  if (!checklist.ok) return checklist;
+
   const id = crypto.randomUUID();
   const now = nowIso(nowMs);
-  await db
-    .prepare(
-      `INSERT INTO todos (id, title, assignee, due_date, status, details, priority, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
-      id,
-      normalized.todo.title,
-      normalized.todo.assignee,
-      normalized.todo.due_date,
-      normalized.todo.status,
-      normalized.todo.details,
-      normalized.todo.priority,
-      normalizeEmail(actorEmail),
-      now,
-      now,
-    )
-    .run();
+  const siblings = await db
+    .prepare("SELECT id, position FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
+    .bind(listId)
+    .all();
+  const ordered = (siblings.results || []).map((row) => row.id);
+  const insertAt =
+    normalized.todo.position === null
+      ? ordered.length
+      : Math.min(normalized.todo.position, ordered.length);
+  ordered.splice(insertAt, 0, id);
+
+  // Insert first, then renumber every sibling including the new card.
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO todos (id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        normalized.todo.title,
+        normalized.todo.assignee,
+        normalized.todo.due_date,
+        listId,
+        normalized.todo.details,
+        normalized.todo.priority,
+        JSON.stringify(normalized.todo.labels),
+        insertAt,
+        normalizeEmail(actorEmail),
+        now,
+        now,
+      ),
+  ];
+  ordered.forEach((todoId, index) => {
+    statements.push(db.prepare("UPDATE todos SET position = ? WHERE id = ?").bind(index, todoId));
+  });
+  checklist.items.forEach((item, index) => {
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO todo_checklist_items (id, todo_id, text, done, position, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(item.id, id, item.text, item.done, index, now, now),
+    );
+  });
+  await runStatements(db, statements);
   return { ok: true, todo: await findTodoById(db, id) };
 }
 
 export async function updateTodo(db, id, patch, nowMs = Date.now()) {
-  const current = await findTodoById(db, id);
-  if (!current) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
-  const normalized = normalizeTodoInput(patch, current);
-  if (!normalized.ok) return normalized;
-  await db
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return { ok: false, error: "Ungültige Todo-Daten." };
+  }
+  const currentRow = await db
     .prepare(
-      `UPDATE todos SET title = ?, assignee = ?, due_date = ?, status = ?, details = ?, priority = ?, updated_at = ? WHERE id = ?`,
+      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at
+       FROM todos WHERE id = ?`,
     )
-    .bind(
-      normalized.todo.title,
-      normalized.todo.assignee,
-      normalized.todo.due_date,
-      normalized.todo.status,
-      normalized.todo.details,
-      normalized.todo.priority,
-      nowIso(nowMs),
-      id,
-    )
-    .run();
+    .bind(id)
+    .first();
+  if (!currentRow) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
+  const normalized = normalizeTodoInput(patch, currentRow);
+  if (!normalized.ok) return normalized;
+  const targetList = normalized.todo.status;
+  if (!(await listExists(db, targetList))) return { ok: false, error: "Liste nicht gefunden." };
+  const currentChecklists = await checklistByTodo(db, [id]);
+  const checklist = normalizeChecklist(patch.checklist, currentChecklists.get(id) || []);
+  if (!checklist.ok) return checklist;
+
+  const now = nowIso(nowMs);
+  const sourceList = currentRow.status;
+  const statements = [];
+  const movedList = sourceList !== targetList;
+  const explicitlyPositioned = normalized.todo.position !== null;
+  const explicitDue = patch.due_date !== undefined || patch.dueDate !== undefined;
+  const explicitDetails = patch.details !== undefined;
+  const explicitAssignee = patch.assignee !== undefined;
+  const explicitPriority = patch.priority !== undefined;
+  const explicitLabels = patch.labels !== undefined;
+  const explicitTitle = patch.title !== undefined;
+
+  const next = {
+    title: explicitTitle ? normalized.todo.title : currentRow.title,
+    assignee: explicitAssignee ? normalized.todo.assignee : currentRow.assignee,
+    due_date: explicitDue ? normalized.todo.due_date : currentRow.due_date,
+    details: explicitDetails ? normalized.todo.details : currentRow.details,
+    priority: explicitPriority ? normalized.todo.priority : currentRow.priority,
+    labels: explicitLabels ? JSON.stringify(normalized.todo.labels) : currentRow.labels,
+  };
+
+  // Reorder target list (and source list when the card moves).
+  let finalPosition = Number(currentRow.position || 0);
+  const listsToRenumber = new Map();
+  if (movedList || explicitlyPositioned) {
+    const targetRows = await db
+      .prepare("SELECT id FROM todos WHERE status = ? AND id != ? ORDER BY position ASC, created_at ASC, id ASC")
+      .bind(targetList, id)
+      .all();
+    const targetIds = (targetRows.results || []).map((row) => row.id);
+    const insertAt = explicitlyPositioned
+      ? Math.min(normalized.todo.position, targetIds.length)
+      : targetIds.length;
+    targetIds.splice(insertAt, 0, id);
+    finalPosition = insertAt;
+    listsToRenumber.set(targetList, targetIds);
+    if (movedList) {
+      const sourceRows = await db
+        .prepare("SELECT id FROM todos WHERE status = ? AND id != ? ORDER BY position ASC, created_at ASC, id ASC")
+        .bind(sourceList, id)
+        .all();
+      listsToRenumber.set(sourceList, (sourceRows.results || []).map((row) => row.id));
+    }
+  }
+
+  statements.push(
+    db
+      .prepare(
+        `UPDATE todos
+         SET title = ?, assignee = ?, due_date = ?, status = ?, details = ?, priority = ?, labels = ?, position = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        next.title,
+        next.assignee,
+        next.due_date,
+        targetList,
+        next.details,
+        next.priority,
+        next.labels,
+        finalPosition,
+        now,
+        id,
+      ),
+  );
+  for (const [listId, ids] of listsToRenumber.entries()) {
+    ids.forEach((todoId, index) => {
+      if (todoId === id) return;
+      statements.push(db.prepare("UPDATE todos SET position = ? WHERE id = ? AND status = ?").bind(index, todoId, listId));
+    });
+  }
+  if (checklist.changed) {
+    const existingIds = new Set((currentChecklists.get(id) || []).map((item) => item.id));
+    const keptIds = new Set(checklist.items.map((item) => item.id));
+    for (const oldId of existingIds) {
+      if (!keptIds.has(oldId)) {
+        statements.push(db.prepare("DELETE FROM todo_checklist_items WHERE id = ? AND todo_id = ?").bind(oldId, id));
+      }
+    }
+    checklist.items.forEach((item, index) => {
+      if (existingIds.has(item.id)) {
+        statements.push(
+          db
+            .prepare("UPDATE todo_checklist_items SET text = ?, done = ?, position = ?, updated_at = ? WHERE id = ? AND todo_id = ?")
+            .bind(item.text, item.done, index, now, item.id, id),
+        );
+      } else {
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO todo_checklist_items (id, todo_id, text, done, position, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(item.id, id, item.text, item.done, index, now, now),
+        );
+      }
+    });
+  }
+  await runStatements(db, statements);
   return { ok: true, todo: await findTodoById(db, id) };
 }
 
 export async function deleteTodo(db, id) {
-  const result = await db.prepare("DELETE FROM todos WHERE id = ?").bind(id).run();
-  return { ok: true, deleted: Number(result?.meta?.changes || 0) > 0 };
+  const existing = await db.prepare("SELECT id, status FROM todos WHERE id = ?").bind(id).first();
+  if (!existing) return { ok: true, deleted: false };
+  const statements = [
+    db.prepare("DELETE FROM todo_checklist_items WHERE todo_id = ?").bind(id),
+    db.prepare("DELETE FROM todos WHERE id = ?").bind(id),
+  ];
+  await runStatements(db, statements);
+  const remaining = await db
+    .prepare("SELECT id FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
+    .bind(existing.status)
+    .all();
+  const renumber = (remaining.results || []).map((row, index) =>
+    db.prepare("UPDATE todos SET position = ? WHERE id = ?").bind(index, row.id),
+  );
+  await runStatements(db, renumber);
+  return { ok: true, deleted: true };
+}
+
+// ---------------------------------------------------------------------------
+// Todo-Listen
+// ---------------------------------------------------------------------------
+
+export async function createTodoList(db, patch, nowMs = Date.now()) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return { ok: false, error: "Ungültige Listendaten." };
+  }
+  const title = sanitizeText(patch.title, 60);
+  if (!title) return { ok: false, error: "Listenname fehlt." };
+  const existing = await listTodoLists(db);
+  if (existing.length >= TODO_MAX_LISTS) return { ok: false, error: "Zu viele Listen." };
+  const id = `list-${crypto.randomUUID()}`;
+  const now = nowIso(nowMs);
+  let position = existing.length;
+  if (patch.position !== undefined) {
+    const parsed = Number(patch.position);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > TODO_MAX_LISTS) {
+      return { ok: false, error: "Ungültige Listenposition." };
+    }
+    position = Math.min(parsed, existing.length);
+  }
+  const statements = [
+    db
+      .prepare("INSERT INTO todo_lists (id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+      .bind(id, title, position, now, now),
+  ];
+  const order = existing.map((list) => list.id);
+  order.splice(position, 0, id);
+  order.forEach((listId, index) => {
+    statements.push(db.prepare("UPDATE todo_lists SET position = ?, updated_at = ? WHERE id = ?").bind(index, now, listId));
+  });
+  await runStatements(db, statements);
+  return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
+}
+
+export async function updateTodoList(db, id, patch, nowMs = Date.now()) {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+    return { ok: false, error: "Ungültige Listendaten." };
+  }
+  const lists = await listTodoLists(db);
+  const current = lists.find((list) => list.id === id);
+  if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  let title = current.title;
+  if (patch.title !== undefined) {
+    title = sanitizeText(patch.title, 60);
+    if (!title) return { ok: false, error: "Listenname fehlt." };
+  }
+  let position = current.position;
+  if (patch.position !== undefined) {
+    const parsed = Number(patch.position);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed >= lists.length) {
+      return { ok: false, error: "Ungültige Listenposition." };
+    }
+    position = parsed;
+  }
+  const now = nowIso(nowMs);
+  const order = lists.map((list) => list.id).filter((listId) => listId !== id);
+  order.splice(position, 0, id);
+  const statements = order.map((listId, index) =>
+    db.prepare("UPDATE todo_lists SET title = ?, position = ?, updated_at = ? WHERE id = ?").bind(
+      listId === id ? title : lists.find((list) => list.id === listId).title,
+      index,
+      now,
+      listId,
+    ),
+  );
+  await runStatements(db, statements);
+  return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
+}
+
+export async function deleteTodoList(db, id, nowMs = Date.now()) {
+  const lists = await listTodoLists(db);
+  if (!lists.some((list) => list.id === id)) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  if (lists.length <= 1) return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
+  const target = lists.find((list) => list.id !== id);
+  const movedRows = await db
+    .prepare("SELECT id FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
+    .bind(id)
+    .all();
+  const movedIds = (movedRows.results || []).map((row) => row.id);
+  const targetRows = await db
+    .prepare("SELECT id FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
+    .bind(target.id)
+    .all();
+  const targetIds = (targetRows.results || []).map((row) => row.id).concat(movedIds);
+  const now = nowIso(nowMs);
+  const statements = movedIds.map((todoId) =>
+    db.prepare("UPDATE todos SET status = ?, updated_at = ? WHERE id = ?").bind(target.id, now, todoId),
+  );
+  targetIds.forEach((todoId, index) => {
+    statements.push(db.prepare("UPDATE todos SET position = ? WHERE id = ?").bind(index, todoId));
+  });
+  statements.push(db.prepare("DELETE FROM todo_lists WHERE id = ?").bind(id));
+  lists
+    .filter((list) => list.id !== id)
+    .forEach((list, index) => {
+      statements.push(db.prepare("UPDATE todo_lists SET position = ?, updated_at = ? WHERE id = ?").bind(index, now, list.id));
+    });
+  await runStatements(db, statements);
+  return { ok: true, movedCards: movedIds.length, targetListId: target.id };
 }
 
 export async function getStats(db) {

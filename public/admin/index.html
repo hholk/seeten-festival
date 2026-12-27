@@ -10,28 +10,59 @@
     <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/festival.css" />
     <link rel="stylesheet" href="/admin/admin.css" />
+    <link rel="stylesheet" href="/admin/todos.css" />
     <script type="module" src="/admin/admin.js"></script>
   </head>
   <body class="dash">
     <a class="skip-link" href="#admin-main">Zum Inhalt springen</a>
     <aside class="side">
-      <a class="side-brand" href="/"><img src="/icon.svg" alt="" width="28" height="28" /><span>Seeten-Festival</span></a>
+      <a class="side-brand" href="/"><img src="/icon.svg" alt="" width="26" height="26" /><span>Seeten-Festival</span><span class="side-env">Orga</span></a>
       <nav class="side-nav" id="side-nav" aria-label="Adminbereiche" hidden>
-          <button type="button" class="tab is-active" data-tab="overview" aria-current="page">Start</button>
+          <button type="button" class="tab is-active" data-tab="overview" aria-current="page">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+            <span class="nav-label">Start</span>
+          </button>
           <p>Gäste</p>
-          <button type="button" class="tab" data-tab="guests">Anmeldungen</button>
-          <button type="button" class="tab" data-tab="invitations">Einladungen</button>
-          <button type="button" class="tab" data-tab="answers">Antworten</button>
-          <button type="button" class="tab" data-tab="newsletter">Newsletter</button>
+          <button type="button" class="tab" data-tab="guests">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="5" r="2.25"/><path d="M2 13c0-2.1 1.8-3.5 4-3.5s4 1.4 4 3.5"/><circle cx="11.5" cy="5.5" r="1.75"/><path d="M11 9.8c1.7.2 3 1.3 3 3.2"/></svg>
+            <span class="nav-label">Anmeldungen</span>
+            <span class="nav-count" id="nav-count-guests" hidden></span>
+          </button>
+          <button type="button" class="tab" data-tab="invitations">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="1.25"/><path d="m2.5 4.5 5.5 4 5.5-4"/></svg>
+            <span class="nav-label">Einladungen</span>
+          </button>
+          <button type="button" class="tab" data-tab="answers">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>
+            <span class="nav-label">Antworten</span>
+          </button>
+          <button type="button" class="tab" data-tab="newsletter">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14 2-6.5 6.5"/><path d="m14 2-4.5 12-2-5.5L2 6.5z"/></svg>
+            <span class="nav-label">Newsletter</span>
+            <span class="nav-count" id="nav-count-newsletter" hidden></span>
+          </button>
           <p>Planung</p>
-          <button type="button" class="tab" data-tab="todos">Todos</button>
-          <button type="button" class="tab" data-tab="event">Festivaldaten</button>
-          <button type="button" class="tab" data-tab="content">Inhalte &amp; Fotos</button>
-          <button type="button" class="tab" data-tab="team">Team</button>
+          <button type="button" class="tab" data-tab="todos">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="3.5" height="9" rx="0.8"/><rect x="6.5" y="2.5" width="3.5" height="11" rx="0.8"/><rect x="11" y="2.5" width="3" height="6.5" rx="0.8"/></svg>
+            <span class="nav-label">Todos</span>
+            <span class="nav-count" id="nav-count-todos" hidden></span>
+          </button>
+          <button type="button" class="tab" data-tab="event">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="12" height="11" rx="1.25"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>
+            <span class="nav-label">Festivaldaten</span>
+          </button>
+          <button type="button" class="tab" data-tab="content">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.25"/><circle cx="6" cy="6.25" r="1.25"/><path d="m14 10.5-3.2-3.2L4.5 13.5"/></svg>
+            <span class="nav-label">Inhalte &amp; Fotos</span>
+          </button>
+          <button type="button" class="tab" data-tab="team">
+            <svg class="nav-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13 3.8v4c0 3.3-2.2 5.4-5 6.4-2.8-1-5-3.1-5-6.4v-4z"/></svg>
+            <span class="nav-label">Team</span>
+          </button>
       </nav>
       <div class="side-foot">
         <span id="admin-identity"></span>
-        <a href="/">Website ansehen</a>
+        <a href="/">Website ansehen →</a>
       </div>
     </aside>
 
@@ -49,30 +80,67 @@
         <a class="btn btn-outline" href="/">Zur Startseite</a>
       </div>
       <div id="admin-app" hidden>
-        <div class="page-head">
-          <h1 id="pane-title">Start</h1>
-          <div class="row-actions">
+        <header class="topbar">
+          <div class="global-search" id="global-search-wrap">
+            <svg class="search-icon" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+            <input type="search" id="global-search" autocomplete="off" aria-label="Im Adminbereich suchen" aria-controls="global-search-results" aria-expanded="false" placeholder="Gäste, Einladungen, Todos suchen …" />
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
+            <div class="search-results" id="global-search-results" role="listbox" hidden></div>
+          </div>
+          <div class="topbar-actions">
+            <span class="role-pill" id="admin-role-pill" hidden></span>
             <a class="btn btn-outline btn-small" href="/admin/api/export.csv">CSV exportieren</a>
             <button type="button" class="btn btn-ink btn-small" data-open-tab="invitations">Einladen</button>
+          </div>
+        </header>
+        <div class="page-head">
+          <div>
+            <h1 id="pane-title">Start</h1>
+            <p class="page-sub" id="pane-subtitle">Überblick über Zusagen, Planung und letzte Aktivitäten.</p>
           </div>
         </div>
         <div id="mail-status-banner" class="alert alert-error" hidden></div>
 
         <section class="admin-pane" id="pane-overview">
           <div class="kpis" id="stats-grid"></div>
+          <div class="cards cards-main">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Zusagen-Verlauf</h2>
+                <span class="panel-meta" id="trend-meta"></span>
+              </div>
+              <div id="trend-chart" class="trend-chart"></div>
+            </div>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Offene Todos</h2>
+                <button type="button" class="panel-link" data-open-tab="todos">Board öffnen →</button>
+              </div>
+              <ul class="overview-todos" id="overview-todos"></ul>
+            </div>
+          </div>
           <div class="cards">
             <div class="panel">
-              <h2>Schlafen</h2>
+              <div class="panel-head">
+                <h2>Schlafen</h2>
+                <span class="panel-meta" id="sleeping-meta"></span>
+              </div>
               <ul class="bars" id="sleeping-breakdown"></ul>
             </div>
             <div class="panel">
-              <h2>Essen</h2>
+              <div class="panel-head">
+                <h2>Essen</h2>
+                <span class="panel-meta" id="food-meta"></span>
+              </div>
               <ul class="bars" id="food-breakdown"></ul>
               <p class="hint section-gap-sm" id="dietary-notes-summary"></p>
             </div>
           </div>
           <div class="panel">
-            <h2>Letzte Aktivitäten</h2>
+            <div class="panel-head">
+              <h2>Letzte Aktivitäten</h2>
+              <span class="panel-meta" id="audit-meta"></span>
+            </div>
             <ul id="audit-list" class="activity"></ul>
           </div>
         </section>
@@ -311,55 +379,24 @@
         </section>
 
         <section class="admin-pane" id="pane-todos" hidden>
-          <div class="panel">
-            <h2>Todo-Board</h2>
-            <p>Offene Aufgaben als Karten. Klick auf eine Karte für Details.</p>
-            <div class="row-actions section-gap-sm">
-              <button type="button" class="btn btn-ink btn-small" id="todo-new">Neues Todo</button>
+          <section class="todo-board-section" aria-label="Todo-Board">
+            <div class="todo-toolbar">
+              <div class="todo-filter-field todo-search-field">
+                <label class="todo-filter-label" for="todo-search">Suche</label>
+                <input type="search" id="todo-search" placeholder="Titel, Beschreibung, Person …" autocomplete="off" />
+              </div>
+              <div class="todo-filter-field">
+                <label class="todo-filter-label" for="todo-filter-assignee">Zuständig</label>
+                <select id="todo-filter-assignee">
+                  <option value="">Alle Zuständigen</option>
+                </select>
+              </div>
             </div>
-            <form id="todo-form" novalidate>
-              <div class="form-grid">
-                <label class="field">
-                  <span>Was? *</span>
-                  <input name="title" type="text" maxlength="160" required />
-                </label>
-                <label class="field">
-                  <span>Wer?</span>
-                  <input name="assignee" type="text" maxlength="80" placeholder="Name oder Team" />
-                </label>
-                <label class="field">
-                  <span>Wann?</span>
-                  <input name="due_date" type="date" />
-                </label>
-                <label class="field">
-                  <span>Status</span>
-                  <select name="status">
-                    <option value="open">Offen</option>
-                    <option value="doing">In Arbeit</option>
-                    <option value="done">Erledigt</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Priorität</span>
-                  <select name="priority">
-                    <option value="low">Niedrig</option>
-                    <option value="medium" selected>Mittel</option>
-                    <option value="high">Hoch</option>
-                    <option value="urgent">Dringend</option>
-                  </select>
-                </label>
-                <label class="field field-wide">
-                  <span>Mehr Details</span>
-                  <textarea name="details" maxlength="2000" rows="2"></textarea>
-                </label>
-              </div>
-              <p class="alert" id="todo-message" role="status" hidden></p>
-              <div class="form-actions">
-                <button class="btn btn-ink" type="submit">Todo-Karte anlegen</button>
-              </div>
-            </form>
-          </div>
-          <div class="todo-board" id="todo-board"></div>
+            <p class="alert" id="todo-message" role="status" hidden></p>
+            <div class="todo-board-wrap" id="todo-board-wrap">
+              <div class="todo-board" id="todo-board" aria-label="Todo-Listen"></div>
+            </div>
+          </section>
         </section>
 
         <section class="admin-pane" id="pane-newsletter" hidden>
@@ -464,17 +501,38 @@
     </main>
     <dialog id="todo-dialog" class="drawer" aria-labelledby="todo-dialog-title">
       <button type="button" class="drawer-close" id="todo-dialog-close" aria-label="Schließen">×</button>
-      <h2 id="todo-dialog-title">Todo-Details</h2>
+      <h2 id="todo-dialog-title">Karte</h2>
       <form id="todo-edit-form" novalidate>
-        <div class="form-grid">
-          <label class="field field-wide"><span>Titel</span><input name="title" maxlength="160" required /></label>
-          <label class="field"><span>Wer</span><input name="assignee" maxlength="80" /></label>
+        <label class="field"><span>Titel</span><input name="title" type="text" maxlength="160" required /></label>
+        <label class="field todo-dialog-section"><span>Beschreibung</span><textarea name="details" maxlength="2000" rows="4"></textarea></label>
+        <div class="todo-dialog-fields">
+          <label class="field"><span>Liste</span><select name="status"></select></label>
+          <label class="field"><span>Zuständig</span><input name="assignee" type="text" maxlength="80" list="todo-assignee-suggestions" autocomplete="off" /></label>
           <label class="field"><span>Fällig</span><input name="due_date" type="date" /></label>
-          <label class="field"><span>Status</span><select name="status"><option value="open">Offen</option><option value="doing">In Arbeit</option><option value="done">Erledigt</option></select></label>
           <label class="field"><span>Priorität</span><select name="priority"><option value="low">Niedrig</option><option value="medium">Mittel</option><option value="high">Hoch</option><option value="urgent">Dringend</option></select></label>
-          <label class="field field-wide"><span>Details</span><textarea name="details" maxlength="2000" rows="4"></textarea></label>
         </div>
-        <div class="form-actions">
+        <datalist id="todo-assignee-suggestions"></datalist>
+        <fieldset class="todo-dialog-section">
+          <legend>Labels</legend>
+          <div class="todo-label-picker">
+            <label class="todo-label-option"><input type="checkbox" name="labels" value="important" /><span class="todo-label-chip todo-label-important">Wichtig</span></label>
+            <label class="todo-label-option"><input type="checkbox" name="labels" value="logistics" /><span class="todo-label-chip todo-label-logistics">Logistik</span></label>
+            <label class="todo-label-option"><input type="checkbox" name="labels" value="food" /><span class="todo-label-chip todo-label-food">Essen</span></label>
+            <label class="todo-label-option"><input type="checkbox" name="labels" value="music" /><span class="todo-label-chip todo-label-music">Musik</span></label>
+            <label class="todo-label-option"><input type="checkbox" name="labels" value="helpers" /><span class="todo-label-chip todo-label-helpers">Helfer</span></label>
+            <label class="todo-label-option"><input type="checkbox" name="labels" value="budget" /><span class="todo-label-chip todo-label-budget">Budget</span></label>
+          </div>
+        </fieldset>
+        <fieldset class="todo-dialog-section">
+          <legend>Checkliste</legend>
+          <ul class="todo-checklist-list" id="todo-checklist-list"></ul>
+          <div id="todo-checklist-add-form" class="todo-checklist-add">
+            <input name="checklist_text" type="text" maxlength="200" placeholder="Neuer Punkt …" autocomplete="off" aria-label="Neuer Checklisten-Punkt" />
+            <button type="button" class="btn btn-outline btn-small" id="todo-checklist-add-button">Hinzufügen</button>
+          </div>
+        </fieldset>
+        <p class="alert todo-dialog-message" id="todo-dialog-message" role="status" hidden></p>
+        <div class="todo-dialog-actions">
           <button type="button" class="btn btn-quiet" id="todo-delete">Löschen</button>
           <button type="submit" class="btn btn-ink">Speichern</button>
         </div>

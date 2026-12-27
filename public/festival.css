@@ -197,27 +197,13 @@ th { color: var(--muted); font-size: .8rem; }
 .photo-album-preview { margin-top: 16px; padding: 14px; border: 2px dashed var(--navy); border-radius: var(--radius-sm); background: var(--cream); word-break: break-all; }
 .photo-album-preview a { color: var(--blue); font-weight: 700; }
 
-/* Todo-Board (Trello-Karten) */
-.todo-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 18px; }
-.todo-column { padding: 14px; border: 2px solid var(--navy); border-radius: var(--radius-sm); background: #edf1ff; min-height: 120px; }
-.todo-column h3 { margin-bottom: 10px; font-family: var(--display); font-size: 1rem; }
-.todo-column-done { background: #e3f8ef; }
-.todo-column-doing { background: #fff4ca; }
-.todo-card { display: grid; gap: 5px; width: 100%; margin-bottom: 9px; padding: 11px 12px; border: 1.5px solid var(--navy); border-left: 6px solid var(--blue); border-radius: 10px; background: var(--white); color: var(--navy); text-align: left; cursor: pointer; box-shadow: 2px 2px 0 rgba(10,40,111,.25); font: inherit; }
-.todo-card:hover { transform: translateY(-1px); background: var(--cream); }
-.todo-card.priority-urgent { border-left-color: var(--danger); }
-.todo-card.priority-high { border-left-color: var(--pink-deep); }
-.todo-card.priority-medium { border-left-color: var(--amber); }
-.todo-card.priority-low { border-left-color: var(--mint-deep); }
-.todo-meta { color: var(--muted); font-size: .78rem; }
-
 /* Newsletter */
 .newsletter-preview { margin-top: 18px; padding: 14px; border: 2px dashed var(--navy); border-radius: var(--radius-sm); background: var(--cream); }
 .newsletter-preview-body { margin-top: 10px; padding: 18px; border: 1.5px solid var(--line); border-radius: 10px; background: var(--white); color: var(--navy); font-size: .95rem; line-height: 1.55; }
 .newsletter-preview-body p { margin: 0 0 10px; color: inherit; }
 
 @media (max-width: 900px) {
-  .hero-head, .split-section, .steps, .todo-board { grid-template-columns: 1fr; }
+  .hero-head, .split-section, .steps { grid-template-columns: 1fr; }
 }
 @media (max-width: 600px) {
   .form-grid { grid-template-columns: 1fr; }

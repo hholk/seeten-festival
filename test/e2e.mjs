@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { access, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { createApp } from "../server.mjs";
 import { adminToken, createVerifier, request } from "./helpers.mjs";
@@ -178,21 +179,151 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await panel.waitForSelector("#admin-app:not([hidden])");
     assert.match(await panel.locator("#sleeping-breakdown").innerText(), /In der Halle\s*1/);
     assert.match(await panel.locator("#food-breakdown").innerText(), /Vegetarisch\s*1/);
+    assert.equal(await panel.locator("#trend-chart svg.trend-svg").count(), 1);
+    await panel.screenshot({ path: join(tmpdir(), "seeten-admin-overview-1440.png"), fullPage: true });
 
     await panel.locator('[data-tab="guests"]').click();
     await panel.waitForSelector("#pane-guests:not([hidden])");
     assert.match(await panel.locator("#guests-body").innerText(), /Lena Beispiel/);
     assert.match(await panel.locator("#guests-body").innerText(), /keine Nüsse/);
 
-    // Mobile viewport overflow check
+    // Todos: Trello-ähnliches Board mit Schnellanlage, Drag-and-drop und Detaildialog
+    await panel.locator('[data-tab="todos"]').click();
+    await panel.waitForSelector("#pane-todos:not([hidden])");
+    await panel.waitForSelector(".todo-list");
+    assert.deepEqual(
+      await panel.locator(".todo-list").evaluateAll((lists) => lists.map((list) => list.dataset.listId)),
+      ["open", "doing", "done"],
+    );
+    assert.equal(await panel.locator("#todo-form").count(), 0);
+
+    await panel.locator('.todo-add-card-btn[data-list-id="open"]').click();
+    const quickAdd = panel.locator('.todo-quick-add-form input[data-list-id="open"]');
+    await quickAdd.fill("Bierzelt beleuchten");
+    await quickAdd.press("Enter");
+    await panel.waitForSelector('.todo-card:has-text("Bierzelt beleuchten")');
+    assert.equal(await quickAdd.isVisible(), true);
+    assert.equal(await quickAdd.inputValue(), "");
+    await quickAdd.fill("Zweite Karte");
+    await quickAdd.press("Enter");
+    await panel.waitForSelector('.todo-card:has-text("Zweite Karte")');
+    await quickAdd.press("Escape");
+    assert.equal(await quickAdd.isVisible(), false);
+
+    // Karte per Pointer/Maus in "In Arbeit" ziehen, Platzhalter muss sichtbar sein.
+    const draggable = panel.locator('.todo-card:has-text("Bierzelt beleuchten")');
+    const cardBox = await draggable.boundingBox();
+    const targetCards = panel.locator('.todo-list[data-list-id="doing"] .todo-cards');
+    const targetBox = await targetCards.boundingBox();
+    assert.ok(cardBox && targetBox);
+    await panel.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
+    await panel.mouse.down();
+    await panel.mouse.move(cardBox.x + cardBox.width / 2 + 12, cardBox.y + cardBox.height / 2 + 12, { steps: 4 });
+    await panel.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + 40, { steps: 12 });
+    assert.equal(await panel.locator(".todo-drop-placeholder").count(), 1);
+    assert.equal(await panel.locator(".todo-drag-ghost").count(), 1);
+    await panel.mouse.up();
+    await panel.waitForFunction(
+      () => document.querySelectorAll('.todo-list[data-list-id="doing"] .todo-card').length === 1,
+    );
+    assert.equal(await panel.locator('.todo-list[data-list-id="open"] .todo-card').count(), 1);
+
+    // Detaildialog: Labels, Zuständig, Fälligkeit, Checkliste.
+    await panel.locator('.todo-list[data-list-id="doing"] .todo-card').click();
+    await panel.waitForSelector("#todo-dialog[open]");
+    await panel.locator('#todo-edit-form input[name="assignee"]').fill("Mara Muster");
+    await panel.locator('#todo-edit-form input[name="due_date"]').fill("2027-07-20");
+    await panel.locator('#todo-edit-form select[name="priority"]').selectOption("high");
+    await panel.locator('#todo-edit-form input[name="labels"][value="important"]').check();
+    await panel.locator('#todo-edit-form input[name="labels"][value="logistics"]').check();
+    await panel.locator('#todo-checklist-add-form input[name="checklist_text"]').fill("Kabel prüfen");
+    await panel.locator("#todo-checklist-add-button").click();
+    await panel.waitForSelector('.todo-checklist-item:has-text("Kabel prüfen")');
+    await panel.locator('.todo-checklist-item input[type="checkbox"]').check();
+    await panel.waitForFunction(() => document.querySelectorAll(".todo-checklist-item.is-done").length === 1);
+    await panel.locator('#todo-edit-form button[type="submit"]').click();
+    await panel.waitForFunction(() => !document.querySelector("#todo-dialog").open);
+
+    const front = panel.locator('.todo-list[data-list-id="doing"] .todo-card');
+    assert.match(await front.innerText(), /Bierzelt beleuchten/);
+    assert.match(await front.innerText(), /Wichtig/);
+    assert.match(await front.innerText(), /Logistik/);
+    assert.match(await front.innerText(), /1\/1/);
+    assert.match(await front.innerText(), /MM/);
+
+    // Suche und Zuständigkeitsfilter wirken auf das Board.
+    await panel.locator("#todo-search").fill("Zweite");
+    assert.equal(await panel.locator(".todo-card").count(), 1);
+    await panel.locator("#todo-search").fill("");
+    await panel.locator("#todo-filter-assignee").selectOption("mara muster");
+    assert.equal(await panel.locator(".todo-card").count(), 1);
+    await panel.locator("#todo-filter-assignee").selectOption("");
+
+    // Neue Liste anlegen, umbenennen und löschen (Karten wandern in die erste Liste).
+    await panel.locator(".todo-list-add-form input").fill("Bühne");
+    await panel.locator(".todo-list-add-form button").click();
+    await panel.waitForSelector('.todo-list:has-text("Bühne")');
+    const newListId = await panel.locator('.todo-list:has-text("Bühne")').getAttribute("data-list-id");
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-add-card-btn`).click();
+    const listQuickAdd = panel.locator(`.todo-quick-add-form input[data-list-id="${newListId}"]`);
+    await listQuickAdd.fill("Licht hängen");
+    await listQuickAdd.press("Enter");
+    await panel.waitForSelector('.todo-card:has-text("Licht hängen")');
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="rename-list"]`).click();
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-list-rename-form input`).fill("Technik");
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-list-rename-form button`).click();
+    await panel.waitForSelector('.todo-list:has-text("Technik")');
+    panel.once("dialog", (dialog) => dialog.accept());
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="delete-list"]`).click();
+    await panel.waitForFunction((id) => !document.querySelector(`.todo-list[data-list-id="${id}"]`), newListId);
+    assert.equal(await panel.locator('.todo-list[data-list-id="open"] .todo-card:has-text("Licht hängen")').count(), 1);
+
+    // Persistenz nach Neuladen (Board bleibt in In Arbeit, Checkliste erledigt).
+    await panel.reload();
+    await panel.waitForSelector("#admin-app:not([hidden])");
+    await panel.locator('[data-tab="todos"]').click();
+    await panel.waitForSelector(".todo-list");
+    assert.equal(await panel.locator('.todo-list[data-list-id="doing"] .todo-card:has-text("Bierzelt beleuchten")').count(), 1);
+    assert.equal(await panel.locator('.todo-list[data-list-id="open"] .todo-card:has-text("Licht hängen")').count(), 1);
+    assert.match(await panel.locator('.todo-list[data-list-id="doing"] .todo-card').innerText(), /1\/1/);
+
+    await panel.screenshot({ path: join(tmpdir(), "seeten-todo-board-1440.png"), fullPage: true });
+
+    // Globale Suche findet Todo-Karte und öffnet sie direkt; Overview-Todos & Badge aktualisiert.
+    await panel.locator('[data-tab="overview"]').click();
+    await panel.waitForSelector("#pane-overview:not([hidden])");
+    assert.match(await panel.locator("#overview-todos").innerText(), /Bierzelt beleuchten/);
+    assert.equal(await panel.locator("#nav-count-todos").innerText(), "3");
+    await panel.locator("#global-search").fill("Bierzelt");
+    await panel.waitForSelector('#global-search-results .search-result:has-text("Bierzelt beleuchten")');
+    await panel.locator('#global-search-results .search-result:has-text("Bierzelt beleuchten")').click();
+    await panel.waitForSelector("#todo-dialog[open]");
+    await panel.locator("#todo-dialog-close").click();
+    await panel.waitForFunction(() => !document.querySelector("#todo-dialog").open);
+
+    // Mobile viewport overflow check (Start + Todo-Board)
     await panel.setViewportSize({ width: 390, height: 844 });
     await panel.reload();
     await panel.waitForSelector("#admin-app:not([hidden])");
+    const overviewDims = await panel.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
+    assert.equal(overviewDims.scroll, overviewDims.viewport);
+    await panel.screenshot({ path: join(tmpdir(), "seeten-admin-overview-390.png"), fullPage: true });
+    await panel.locator('[data-tab="todos"]').click();
+    await panel.waitForSelector(".todo-list");
     const dimensions = await panel.evaluate(() => ({
       viewport: document.documentElement.clientWidth,
       scroll: document.documentElement.scrollWidth,
     }));
     assert.equal(dimensions.scroll, dimensions.viewport);
+    const boardScrollable = await panel.locator("#todo-board").evaluate((node) => ({
+      clientWidth: node.clientWidth,
+      scrollWidth: node.scrollWidth,
+    }));
+    assert.ok(boardScrollable.scrollWidth > boardScrollable.clientWidth, "Board muss auf 390px horizontal scrollen können");
+    await panel.screenshot({ path: join(tmpdir(), "seeten-todo-board-390.png"), fullPage: true });
 
     // Also verify landing page on mobile 390px
     await page.setViewportSize({ width: 390, height: 844 });

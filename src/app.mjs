@@ -7,10 +7,12 @@ import {
   createInvitation,
   createLoginCode,
   createSession,
+  createTodoList,
   createTodo,
   deactivateAdmin,
   deleteInvitation,
   deleteSession,
+  deleteTodoList,
   deleteTodo,
   ensureOwner,
   findActiveLoginCodes,
@@ -32,6 +34,7 @@ import {
   listNewsletterRecipients,
   listSubscribers,
   setNewsletter,
+  listTodoLists,
   listTodos,
   logAudit,
   rateLimitHit,
@@ -45,8 +48,11 @@ import {
   setSetting,
   touchInvitationLogin,
   touchSession,
+  updateTodoList,
   updateTodo,
   updateInvitationMeta,
+  TODO_LABELS,
+  TODO_PRIORITIES,
 } from "./d1-store.mjs";
 import {
   buildNewsletterBodyHtml,
@@ -158,6 +164,7 @@ export const CSP = [
   "base-uri 'none'",
   "frame-ancestors 'none'",
   "form-action 'self'",
+  "script-src-attr 'none'",
   "img-src 'self' data: https:",
   "style-src 'self'",
   "script-src 'self'",
@@ -731,9 +738,15 @@ export async function handleApiRequest(request, env, options = {}) {
       return jsonResponse(200, { answers, total: answers.length });
     }
 
-    // Todos (Trello-Karten)
+    // Todos (Trello-ähnliches Board)
     if (method === "GET" && pathname === "/admin/api/todos") {
-      return jsonResponse(200, { todos: await listTodos(db) });
+      const [lists, todos] = await Promise.all([listTodoLists(db), listTodos(db)]);
+      return jsonResponse(200, {
+        lists,
+        todos,
+        labels: TODO_LABELS,
+        priorities: TODO_PRIORITIES,
+      });
     }
 
     if (method === "POST" && pathname === "/admin/api/todos") {
@@ -766,6 +779,34 @@ export async function handleApiRequest(request, env, options = {}) {
       if (!result.deleted) return jsonResponse(404, { error: "Todo nicht gefunden." });
       await logAudit(db, actor, "todo_deleted", todoMatch[1], nowMs);
       return jsonResponse(200, { ok: true });
+    }
+
+    // Todo-Listen
+    if (method === "POST" && pathname === "/admin/api/todo-lists") {
+      const parsed = await readJson(request);
+      if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
+      const body = parsed.body.list && typeof parsed.body.list === "object" ? parsed.body.list : parsed.body;
+      const result = await createTodoList(db, body, nowMs);
+      if (!result.ok) return jsonResponse(400, { error: result.error });
+      await logAudit(db, actor, "todo_list_created", result.list.id, nowMs);
+      return jsonResponse(201, { ok: true, list: result.list });
+    }
+
+    const todoListMatch = pathname.match(/^\/admin\/api\/todo-lists\/([0-9a-z-]+)$/i);
+    if (todoListMatch && method === "PATCH") {
+      const parsed = await readJson(request);
+      if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
+      const body = parsed.body.list && typeof parsed.body.list === "object" ? parsed.body.list : parsed.body;
+      const result = await updateTodoList(db, todoListMatch[1], body, nowMs);
+      if (!result.ok) return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
+      await logAudit(db, actor, "todo_list_updated", result.list.id, nowMs);
+      return jsonResponse(200, { ok: true, list: result.list });
+    }
+    if (todoListMatch && method === "DELETE") {
+      const result = await deleteTodoList(db, todoListMatch[1], nowMs);
+      if (!result.ok) return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
+      await logAudit(db, actor, "todo_list_deleted", todoListMatch[1], nowMs);
+      return jsonResponse(200, { ok: true, movedCards: result.movedCards, targetListId: result.targetListId });
     }
 
     // Newsletter: Vorschau, Empfängerzahl, Versand + Historie
