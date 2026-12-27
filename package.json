@@ -1,12 +1,12 @@
 {
   "name": "seeten-festival",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Seeten-Festival: öffentliche Landingpage, geschützter Gästebereich und Adminbereich für rund 100 Gäste.",
+  "description": "Seeten-Festival: öffentliche Landingpage, E-Mail-Code-Anmeldung und Admin-Leitstand auf Cloudflare Workers + D1.",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check src/security.mjs && node --check src/db.mjs && node --check src/cf-access.mjs && node --check public/landing.js && node --check public/anmeldung/anmeldung.js && node --check public/admin/admin.js && npm test",
+    "check": "node --check server.mjs && node --check src/worker.mjs && node --check src/app.mjs && node --check src/d1-store.mjs && node --check src/web-security.mjs && node --check src/cf-access-web.mjs && node --check src/mailer.mjs && node --check src/sqlite-d1.mjs && node --check public/landing.js && node --check public/anmeldung/anmeldung.js && node --check public/admin/admin.js && npm test",
     "test": "node --test test/security.test.mjs test/api.test.mjs",
     "test:e2e": "node --test test/e2e.mjs"
   },

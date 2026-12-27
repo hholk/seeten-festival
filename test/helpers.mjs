@@ -10,6 +10,7 @@ export const TEST_ORIGIN = "http://127.0.0.1:4173";
 
 export async function makeHarness(options = {}) {
   const dir = await mkdtemp(join(tmpdir(), "seeten-test-"));
+  const sentEmails = [];
   const server = createApp({
     databasePath: options.databasePath === ":memory:" ? ":memory:" : join(dir, "seeten.sqlite"),
     sessionSecret: TEST_SESSION_SECRET,
@@ -18,6 +19,7 @@ export async function makeHarness(options = {}) {
     allowedOrigins: [TEST_ORIGIN],
     cfVerifier: options.cfVerifier,
     secureCookies: Boolean(options.secureCookies),
+    sendMail: options.sendMail === false ? null : (options.sendMail ?? (async (mail) => { sentEmails.push(mail); })),
     now: options.now,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -27,6 +29,7 @@ export async function makeHarness(options = {}) {
     base,
     dir,
     server,
+    sentEmails,
     async close() {
       await new Promise((resolve) => server.close(resolve));
       await rm(dir, { recursive: true, force: true });
@@ -66,20 +69,21 @@ export function cookieFrom(response, name = "seeten_session") {
   return "";
 }
 
-export function createVerifier({ email = "owner@example.test", now = () => Date.now(), keyPair, kid = "test-key" } = {}) {
+export function createVerifier({ now = () => Date.now(), keyPair, kid = "test-key" } = {}) {
   const pair = keyPair ?? crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
   const publicJwk = pair.publicKey.export({ format: "jwk" });
   const jwks = { keys: [{ ...publicJwk, kid, use: "sig", alg: "RS256" }] };
-  const tokens = new Map();
   const verifier = {
     configured: () => true,
     async verifyHeaders(headers) {
-      const token = headers?.["cf-access-jwt-assertion"];
+      const token = typeof headers?.get === "function"
+        ? headers.get("cf-access-jwt-assertion")
+        : headers?.["cf-access-jwt-assertion"];
       return verifyToken(token, { now, pair, kid });
     },
     pair,
   };
-  return { verifier, pair, jwks, tokens };
+  return { verifier, pair, jwks };
 }
 
 export function signJwt(payload, pair, kid = "test-key") {

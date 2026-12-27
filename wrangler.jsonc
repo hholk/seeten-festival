@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "seeten-festival",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "seeten-festival",
+      "database_id": "389dc772-4ab6-40d3-95ef-59d834baee87",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ORIGIN": "https://seeten-festival.hholk.de",
+    "ADMIN_EMAIL": "henrikholkenbrink@gmail.com",
+    "CF_ACCESS_TEAM_DOMAIN": "https://flat-voice-93a6.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "05be717381f9f6e5b3272064249d8314877b45161d4404d6d94eedf4dda57eba",
+    "MAIL_FROM": "Seeten-Festival <einladung@hholk.de>",
+    "COOKIE_SECURE": "true",
+    "TRUST_PROXY": "true"
+  },
+  "routes": [
+    {
+      "pattern": "seeten-festival.hholk.de",
+      "custom_domain": true
+    }
+  ]
+}

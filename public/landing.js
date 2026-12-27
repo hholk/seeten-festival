@@ -2,7 +2,7 @@ const $ = (selector) => document.querySelector(selector);
 
 function setText(selector, value) {
   const element = $(selector);
-  if (element) element.textContent = value;
+  if (element && value) element.textContent = value;
 }
 
 async function loadEvent() {
@@ -11,15 +11,19 @@ async function loadEvent() {
     if (!response.ok) return;
     const { event } = await response.json();
     if (!event) return;
-    setText("#hero-claim", event.claim || "Camping. Disco. See.");
-    setText("#event-dates", event.dates || "Termin folgt in Kürze");
-    setText("#event-location", event.location || "Ort wird noch bekannt gegeben");
-    setText("#event-price", event.price || "Preis folgt");
-    setText("#event-note", event.publicNote || "");
+    setText("#hero-claim", event.claim);
+    setText("#hero-desc", event.description);
+    setText("#event-dates", event.dates);
+    setText("#event-location", event.location);
+    setText("#event-location-detail", event.locationDetail);
+    setText("#event-note", event.publicNote);
     const status = $("#registration-status");
     if (status) {
-      if (event.capacity) status.textContent = `Für rund ${event.capacity} Menschen`;
-      if (!event.registrationOpen) status.textContent = "Anmeldung derzeit geschlossen";
+      if (!event.registrationOpen) {
+        status.textContent = "Anmeldung derzeit geschlossen";
+      } else if (event.dates && event.location) {
+        status.textContent = `${event.dates} · ${event.location}`;
+      }
     }
   } catch {
     // Static fallback copy remains visible.
@@ -28,11 +32,35 @@ async function loadEvent() {
 
 loadEvent();
 
-const popup = document.querySelector("#banner-popup");
-const popupForm = document.querySelector("#banner-form");
-const popupError = document.querySelector("#banner-error");
-const popupSubmit = document.querySelector("#banner-submit");
-const popupClose = document.querySelector("#banner-close");
+const popup = $("#banner-popup");
+const requestForm = $("#banner-request-form");
+const requestError = $("#banner-request-error");
+const requestSubmit = $("#banner-request-submit");
+const verifyForm = $("#banner-verify-form");
+const verifyInfo = $("#banner-info");
+const verifyError = $("#banner-error");
+const verifySubmit = $("#banner-submit");
+const popupClose = $("#banner-close");
+const haveCodeBtn = $("#banner-have-code");
+const backBtn = $("#banner-back");
+
+function switchToVerify(email = "", infoMessage = "") {
+  if (email && verifyForm) verifyForm.elements.email.value = email;
+  if (requestForm) requestForm.hidden = true;
+  if (verifyForm) verifyForm.hidden = false;
+  if (verifyError) verifyError.hidden = true;
+  if (verifyInfo) {
+    verifyInfo.textContent = infoMessage;
+    verifyInfo.hidden = !infoMessage;
+  }
+  verifyForm?.elements.code.focus();
+}
+
+function switchToRequest() {
+  if (verifyForm) verifyForm.hidden = true;
+  if (requestForm) requestForm.hidden = false;
+  if (requestError) requestError.hidden = true;
+}
 
 async function openBanner() {
   if (!popup || typeof popup.showModal !== "function") return;
@@ -41,7 +69,7 @@ async function openBanner() {
     const response = await fetch("/api/me", { credentials: "same-origin", headers: { accept: "application/json" } });
     if (response.ok) return;
   } catch {
-    // Show the banner even if the API is briefly unavailable.
+    // Show banner even if API is briefly unavailable.
   }
   if (!popup.open) popup.showModal();
 }
@@ -55,18 +83,51 @@ popupClose?.addEventListener("click", closeBanner);
 popup?.addEventListener("click", (event) => {
   if (event.target === popup) closeBanner();
 });
-popupForm?.addEventListener("submit", async (event) => {
+haveCodeBtn?.addEventListener("click", () => switchToVerify(requestForm?.elements.email.value.trim() || ""));
+backBtn?.addEventListener("click", switchToRequest);
+
+requestForm?.addEventListener("submit", async (event) => {
   event.preventDefault();
-  popupError.hidden = true;
-  const email = popupForm.elements.email.value.trim();
-  const code = popupForm.elements.code.value.trim();
-  if (!email || !code) {
-    popupError.textContent = "Bitte E-Mail-Adresse und Code eingeben.";
-    popupError.hidden = false;
+  requestError.hidden = true;
+  const email = requestForm.elements.email.value.trim();
+  if (!email) {
+    requestError.textContent = "Bitte gib deine E-Mail-Adresse ein.";
+    requestError.hidden = false;
     return;
   }
-  popupSubmit.disabled = true;
-  popupSubmit.textContent = "Wird geprüft …";
+  requestSubmit.disabled = true;
+  requestSubmit.textContent = "Wird gesendet …";
+  try {
+    const response = await fetch("/api/auth/request-code", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ email }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || "Code konnte nicht gesendet werden.");
+    switchToVerify(email, payload.message || "Code wurde an deine E-Mail-Adresse geschickt.");
+  } catch (error) {
+    requestError.textContent = error.message;
+    requestError.hidden = false;
+  } finally {
+    requestSubmit.disabled = false;
+    requestSubmit.textContent = "Code per E-Mail senden →";
+  }
+});
+
+verifyForm?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  verifyError.hidden = true;
+  const email = verifyForm.elements.email.value.trim();
+  const code = verifyForm.elements.code.value.trim();
+  if (!email || !code) {
+    verifyError.textContent = "Bitte E-Mail-Adresse und Code eingeben.";
+    verifyError.hidden = false;
+    return;
+  }
+  verifySubmit.disabled = true;
+  verifySubmit.textContent = "Wird geprüft …";
   try {
     const response = await fetch("/api/auth/login", {
       method: "POST",
@@ -79,11 +140,11 @@ popupForm?.addEventListener("submit", async (event) => {
     sessionStorage.removeItem("seeten-banner-dismissed");
     window.location.assign("/anmeldung");
   } catch (error) {
-    popupError.textContent = error.message;
-    popupError.hidden = false;
-    popupSubmit.disabled = false;
-    popupSubmit.textContent = "Daten abrufen →";
+    verifyError.textContent = error.message;
+    verifyError.hidden = false;
+    verifySubmit.disabled = false;
+    verifySubmit.textContent = "Anmelden →";
   }
 });
 
-setTimeout(openBanner, 450);
+setTimeout(openBanner, 550);

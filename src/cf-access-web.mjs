@@ -1,16 +1,18 @@
-import crypto from "node:crypto";
+import { base64UrlToBytes } from "./web-security.mjs";
 
 const MAX_TOKEN_BYTES = 16 * 1024;
 const MAX_JWKS_BYTES = 256 * 1024;
 const CACHE_TTL_MS = 15 * 60 * 1000;
 const REFRESH_COOLDOWN_MS = 30 * 1000;
 const CLOCK_SKEW_SECONDS = 30;
-const FETCH_TIMEOUT_MS = 3000;
+const FETCH_TIMEOUT_MS = 3500;
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
 
 function decodeSegment(segment) {
   if (typeof segment !== "string" || !segment) return null;
   try {
-    return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+    return JSON.parse(decoder.decode(base64UrlToBytes(segment)));
   } catch {
     return null;
   }
@@ -29,7 +31,6 @@ export class CfAccessVerifier {
     this.cache = null;
     this.lastForcedRefresh = 0;
     this.refreshInFlight = null;
-    this.lastRefreshFailed = false;
   }
 
   configured() {
@@ -37,19 +38,16 @@ export class CfAccessVerifier {
   }
 
   async keys(force = false) {
-    const now = this.now();
     if (this.cache && this.now() - this.cache.fetchedAt < CACHE_TTL_MS && !force) return this.cache.keys;
     if (force && this.cache && this.now() - this.lastForcedRefresh < REFRESH_COOLDOWN_MS) return this.cache.keys;
     if (this.refreshInFlight) return this.refreshInFlight;
     this.refreshInFlight = this.fetchKeys()
       .then((keys) => {
         this.cache = { fetchedAt: this.now(), keys };
-        this.lastRefreshFailed = false;
         if (force) this.lastForcedRefresh = this.now();
         return keys;
       })
       .catch((error) => {
-        this.lastRefreshFailed = true;
         if (force) this.lastForcedRefresh = this.now();
         if (this.cache) return this.cache.keys;
         throw error;
@@ -68,16 +66,23 @@ export class CfAccessVerifier {
       const response = await this.fetchImpl(url, {
         redirect: "error",
         signal: controller.signal,
-        headers: { accept: "application/json", "user-agent": "seeten-festival/0.2" },
+        headers: { accept: "application/json", "user-agent": "seeten-festival/0.3" },
       });
       if (!response.ok) throw new Error(`JWKS HTTP ${response.status}`);
       const text = await response.text();
-      if (Buffer.byteLength(text, "utf8") > MAX_JWKS_BYTES) throw new Error("JWKS too large");
+      if (text.length > MAX_JWKS_BYTES) throw new Error("JWKS too large");
       const payload = JSON.parse(text);
       const map = new Map();
       for (const key of payload.keys ?? []) {
         if (key?.kty === "RSA" && key?.kid && key?.n && key?.e) {
-          map.set(String(key.kid), crypto.createPublicKey({ key: { kty: "RSA", n: key.n, e: key.e }, format: "jwk" }));
+          const imported = await crypto.subtle.importKey(
+            "jwk",
+            { kty: "RSA", n: key.n, e: key.e, alg: "RS256", ext: true },
+            { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+            false,
+            ["verify"],
+          );
+          map.set(String(key.kid), imported);
         }
       }
       if (!map.size) throw new Error("JWKS has no RSA keys");
@@ -89,19 +94,13 @@ export class CfAccessVerifier {
 
   async verifyToken(token) {
     if (!this.configured()) return { ok: false, reason: "not_configured" };
-    if (typeof token !== "string" || Buffer.byteLength(token, "utf8") > MAX_TOKEN_BYTES) {
+    if (typeof token !== "string" || token.length > MAX_TOKEN_BYTES) {
       return { ok: false, reason: "missing_token" };
     }
     const parts = token.split(".");
     if (parts.length !== 3) return { ok: false, reason: "malformed_token" };
-    let header;
-    let payload;
-    try {
-      header = decodeSegment(parts[0]);
-      payload = decodeSegment(parts[1]);
-    } catch {
-      return { ok: false, reason: "malformed_token" };
-    }
+    const header = decodeSegment(parts[0]);
+    const payload = decodeSegment(parts[1]);
     if (!header || !payload || header.alg !== "RS256" || !header.kid) {
       return { ok: false, reason: "unsupported_token" };
     }
@@ -127,12 +126,15 @@ export class CfAccessVerifier {
     }
     if (typeof payload.email !== "string") return { ok: false, reason: "no_email" };
 
-    const verifier = crypto.createVerify("RSA-SHA256");
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    verifier.end();
     let valid = false;
     try {
-      valid = verifier.verify(publicKey, Buffer.from(parts[2], "base64url"));
+      const signature = base64UrlToBytes(parts[2]);
+      valid = await crypto.subtle.verify(
+        "RSASSA-PKCS1-v1_5",
+        publicKey,
+        signature,
+        encoder.encode(`${parts[0]}.${parts[1]}`),
+      );
     } catch {
       valid = false;
     }
@@ -146,7 +148,13 @@ export class CfAccessVerifier {
   }
 
   async verifyHeaders(headers) {
-    const token = headers?.["cf-access-jwt-assertion"];
-    return this.verifyToken(Array.isArray(token) ? token[0] : token);
+    let token = null;
+    if (headers && typeof headers.get === "function") {
+      token = headers.get("cf-access-jwt-assertion");
+    } else if (headers) {
+      const raw = headers["cf-access-jwt-assertion"];
+      token = Array.isArray(raw) ? raw[0] : raw;
+    }
+    return this.verifyToken(token);
   }
 }

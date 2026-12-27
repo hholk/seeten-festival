@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import {
   csvCell,
   hashInviteCode,
-  hashPassword,
   hashSessionToken,
   isStrongEnoughSecret,
   isValidEmail,
@@ -11,11 +10,11 @@ import {
   normalizeEmail,
   parseCookies,
   randomCode,
+  randomNumericCode,
   serializeCookie,
   toCsv,
   verifyInviteCode,
-  verifyPassword,
-} from "../src/security.mjs";
+} from "../src/web-security.mjs";
 
 test("normalisiert E-Mail und Codes", () => {
   assert.equal(normalizeEmail("  Person@Example.COM "), "person@example.com");
@@ -27,22 +26,18 @@ test("normalisiert E-Mail und Codes", () => {
 test("erzeugt zufällige Codes und prüft sie ohne Klartextspeicherung", async () => {
   const code = randomCode(12);
   assert.match(code, /^[A-Z2-9]{12}$/);
+  const otp = randomNumericCode(6);
+  assert.match(otp, /^[0-9]{6}$/);
   const packed = await hashInviteCode(code, "pepper-0123456789abcdef0123456789abcdef");
-  assert.match(packed, /^[0-9a-f]{32}:[0-9a-f]{64}$/);
+  assert.match(packed, /^pbkdf2:[0-9a-f]{32}:[0-9a-f]{64}$/);
   assert.equal(await verifyInviteCode(code.toLowerCase(), packed, "pepper-0123456789abcdef0123456789abcdef"), true);
   assert.equal(await verifyInviteCode("FALSCHERCODE", packed, "pepper-0123456789abcdef0123456789abcdef"), false);
   assert.equal(await verifyInviteCode(code, packed, "anderer-pepper-0123456789abcdef012345"), false);
 });
 
-test("verarbeitet Passwörter mit Salt", async () => {
-  const { salt, hash } = await hashPassword("ein langes passwort");
-  assert.equal(await verifyPassword("ein langes passwort", `${salt}:${hash}`), true);
-  assert.equal(await verifyPassword("falsch", `${salt}:${hash}`), false);
-});
-
-test("hasht Sessiontokens, parst Cookies und setzt sichere Attribute", () => {
-  assert.equal(hashSessionToken("abc", "secret"), hashSessionToken("abc", "secret"));
-  assert.notEqual(hashSessionToken("abc", "secret"), hashSessionToken("abd", "secret"));
+test("hasht Sessiontokens, parst Cookies und setzt sichere Attribute", async () => {
+  assert.equal(await hashSessionToken("abc", "secret"), await hashSessionToken("abc", "secret"));
+  assert.notEqual(await hashSessionToken("abc", "secret"), await hashSessionToken("abd", "secret"));
   assert.deepEqual(parseCookies("a=1; b=hello%20world"), { a: "1", b: "hello world" });
   const cookie = serializeCookie("__Host-seeten_session", "token", { secure: true, httpOnly: true, sameSite: "Lax", maxAge: 60 });
   assert.match(cookie, /^__Host-seeten_session=token; Path=\/; HttpOnly; Secure; SameSite=Lax; Max-Age=60$/);

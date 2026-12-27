@@ -3,6 +3,10 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const loadingView = $("#loading-view");
 const loginView = $("#login-view");
 const memberView = $("#member-view");
+const requestCodeForm = $("#request-code-form");
+const requestCodeMessage = $("#request-code-message");
+const requestCodeSubmit = $("#request-code-submit");
+const toggleCodeForm = $("#toggle-code-form");
 const loginForm = $("#login-form");
 const loginError = $("#login-error");
 const loginSubmit = $("#login-submit");
@@ -49,9 +53,10 @@ async function api(path, options = {}) {
 function renderMember(data) {
   const { email, registration, festival } = data;
   setText("#member-email", email, "");
-  setText("#data-dates", festival.dates);
-  setText("#data-location", festival.location);
-  setText("#data-price", festival.price);
+  setText("#data-dates", festival.dates, "Donnerstag, 29. Juli – Sonntag, 1. August 2027");
+  setText("#data-location", festival.location, "Remseder Straße 21, 49196 Bad Laer");
+  setText("#data-location-detail", festival.locationDetail, "Linker Teil der Halle · wetterunabhängig");
+
   const privateInfo = $("#data-private-info");
   if (festival.privateInfo) {
     privateInfo.textContent = festival.privateInfo;
@@ -66,12 +71,17 @@ function renderMember(data) {
   } else {
     contact.hidden = true;
   }
+
   registrationForm.elements.displayName.value = registration.display_name || "";
+  registrationForm.elements.guestsCount.value = String(registration.guests_count || 1);
   registrationForm.elements.attendance.value = registration.attendance || "noch_offen";
   registrationForm.elements.camping.value = registration.camping || "noch_offen";
+  registrationForm.elements.foodPreference.value = registration.food_preference || "noch_offen";
+  registrationForm.elements.foodNotes.value = registration.food_notes || "";
   registrationForm.elements.arrival.value = registration.arrival || "";
   registrationForm.elements.departure.value = registration.departure || "";
   registrationForm.elements.notes.value = registration.notes || "";
+
   const accepted = Boolean(registration.privacy_accepted_at);
   registrationForm.elements.privacyAccepted.checked = accepted;
   $("#privacy-row").hidden = accepted;
@@ -96,11 +106,54 @@ async function checkSession() {
     if (error.status === 401) show("login");
     else {
       show("login");
-      loginError.textContent = "Der Gästebereich ist gerade nicht erreichbar. Bitte später erneut versuchen.";
-      loginError.hidden = false;
+      requestCodeMessage.textContent = "Der Gästebereich ist gerade nicht erreichbar. Bitte später erneut versuchen.";
+      requestCodeMessage.className = "alert alert-error";
+      requestCodeMessage.hidden = false;
     }
   }
 }
+
+toggleCodeForm?.addEventListener("click", () => {
+  const email = requestCodeForm.elements.email.value.trim();
+  if (email) loginForm.elements.email.value = email;
+  loginForm.hidden = false;
+  loginForm.elements.code.focus();
+});
+
+requestCodeForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  requestCodeMessage.hidden = true;
+  const email = requestCodeForm.elements.email.value.trim();
+  if (!email) {
+    requestCodeMessage.textContent = "Bitte gib deine E-Mail-Adresse ein.";
+    requestCodeMessage.className = "alert alert-error";
+    requestCodeMessage.hidden = false;
+    return;
+  }
+  requestCodeSubmit.disabled = true;
+  requestCodeSubmit.textContent = "Wird gesendet …";
+  try {
+    const payload = await api("/api/auth/request-code", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    });
+    requestCodeMessage.textContent = payload.message || "Code wurde an deine E-Mail-Adresse geschickt.";
+    requestCodeMessage.className = "alert alert-ok";
+    requestCodeMessage.hidden = false;
+    loginForm.elements.email.value = email;
+    loginForm.hidden = false;
+    loginForm.elements.code.focus();
+  } catch (error) {
+    requestCodeMessage.textContent = error.message;
+    requestCodeMessage.className = "alert alert-error";
+    requestCodeMessage.hidden = false;
+    loginForm.elements.email.value = email;
+    loginForm.hidden = false;
+  } finally {
+    requestCodeSubmit.disabled = false;
+    requestCodeSubmit.textContent = "Code per E-Mail senden →";
+  }
+});
 
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -127,7 +180,7 @@ loginForm.addEventListener("submit", async (event) => {
     loginError.hidden = false;
   } finally {
     loginSubmit.disabled = false;
-    loginSubmit.textContent = "Daten abrufen →";
+    loginSubmit.textContent = "Anmelden & weiter →";
   }
 });
 
@@ -136,8 +189,11 @@ registrationForm.addEventListener("submit", async (event) => {
   registrationMessage.hidden = true;
   const payload = {
     displayName: registrationForm.elements.displayName.value.trim(),
+    guestsCount: Number(registrationForm.elements.guestsCount.value || 1),
     attendance: registrationForm.elements.attendance.value,
     camping: registrationForm.elements.camping.value,
+    foodPreference: registrationForm.elements.foodPreference.value,
+    foodNotes: registrationForm.elements.foodNotes.value.trim(),
     arrival: registrationForm.elements.arrival.value.trim(),
     departure: registrationForm.elements.departure.value.trim(),
     notes: registrationForm.elements.notes.value.trim(),
@@ -162,6 +218,7 @@ registrationForm.addEventListener("submit", async (event) => {
   } catch (error) {
     if (error.status === 401) {
       show("login");
+      loginForm.hidden = false;
       loginError.textContent = "Deine Sitzung ist abgelaufen. Bitte erneut anmelden.";
       loginError.hidden = false;
     } else {

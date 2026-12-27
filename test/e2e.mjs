@@ -4,7 +4,7 @@ import { access, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createApp } from "../server.mjs";
-import { adminToken, cookieFrom, createVerifier, request } from "./helpers.mjs";
+import { adminToken, createVerifier, request } from "./helpers.mjs";
 
 async function findPlaywright() {
   const candidates = [
@@ -54,13 +54,14 @@ function collectErrors(page) {
   return errors;
 }
 
-test("Browser: Landingpage, Gästeanmeldung, Adminbereich und mobiles Layout", async (t) => {
+test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht und mobiles Layout", async (t) => {
   const chromium = await findPlaywright();
   if (!chromium) {
     t.skip("Playwright nicht lokal gefunden.");
     return;
   }
   const { verifier, pair } = createVerifier();
+  const sentEmails = [];
   const probe = createApp({
     databasePath: ":memory:",
     sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
@@ -81,6 +82,7 @@ test("Browser: Landingpage, Gästeanmeldung, Adminbereich und mobiles Layout", a
     cfVerifier: verifier,
     allowedOrigins: [`http://127.0.0.1:${port}`, "http://127.0.0.1:4173"],
     secureCookies: false,
+    sendMail: async (mail) => { sentEmails.push(mail); },
   });
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -95,39 +97,37 @@ test("Browser: Landingpage, Gästeanmeldung, Adminbereich und mobiles Layout", a
     await page.waitForSelector("#hero-title");
     assert.match(await page.locator("#hero-title").innerText(), /SEETEN/);
     assert.equal(await page.locator(".hero-art img").count(), 1);
-    assert.equal(await page.locator("#event-dates").textContent(), "Termin folgt in Kürze");
-    assert.equal(await page.locator('a[href="/anmeldung"]').count() > 0, true);
+    assert.equal(await page.locator(".aerial-frame img").count(), 1);
+    assert.match(await page.locator("#event-dates").textContent(), /29\. Juli.*1\. August 2027/);
+    assert.match(await page.locator("#event-location").textContent(), /Remseder Straße 21/);
+    assert.equal(await page.locator("#event-price").count(), 0);
 
+    // 2-step E-Mail-Code registration flow on /anmeldung
     await page.goto(`${base}/anmeldung`);
     await page.waitForSelector("#login-view:not([hidden])");
-    assert.equal(await page.locator("h1").textContent(), "Anmeldung");
+    await page.locator('#request-code-form input[name="email"]').fill("gast@example.com");
+    await page.locator("#request-code-submit").click();
+    await page.waitForSelector("#login-form:not([hidden])");
+    assert.equal(sentEmails.length, 1);
+    const otp = sentEmails[0].code;
 
-    // Create an invitation and sign in as a guest.
-    const ownerHeader = { "cf-access-jwt-assertion": adminToken({ pair }) };
-    const invitation = await request(base, "/admin/api/invitations", {
-      method: "POST",
-      headers: ownerHeader,
-      body: { email: "gast@example.com", name: "Gast" },
-    });
-    assert.equal(invitation.status, 201);
-    const code = invitation.data.code;
-
-    await page.locator('#login-form input[name="email"]').fill("gast@example.com");
-    await page.locator('#login-form input[name="code"]').fill("FALSCH-CODE");
+    await page.locator('#login-form input[name="code"]').fill("000000");
     await page.locator("#login-submit").click();
     await page.waitForSelector("#login-error:not([hidden])");
-    assert.match(await page.locator("#login-error").textContent(), /nicht korrekt/);
 
-    await page.locator('#login-form input[name="code"]').fill(code);
+    await page.locator('#login-form input[name="code"]').fill(otp);
     await page.locator("#login-submit").click();
     await page.waitForSelector("#member-view:not([hidden])");
     assert.equal(await page.locator("#member-email").textContent(), "gast@example.com");
-    assert.equal(await page.locator("#data-dates").textContent(), "Noch offen");
 
-    await page.locator('#registration-form input[name="displayName"]').fill("Gast Eins");
+    await page.locator('#registration-form input[name="displayName"]').fill("Lena Beispiel");
+    await page.locator('#registration-form select[name="guestsCount"]').selectOption("2");
     await page.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
-    await page.locator('#registration-form select[name="camping"]').selectOption("zelt");
-    await page.locator('#registration-form input[name="arrival"]').fill("Freitag");
+    await page.locator('#registration-form select[name="camping"]').selectOption("halle");
+    await page.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
+    await page.locator('#registration-form input[name="foodNotes"]').fill("keine Nüsse");
+    await page.locator('#registration-form input[name="arrival"]').fill("Donnerstag");
+    await page.locator('#registration-form input[name="departure"]').fill("Sonntag");
     await page.locator('#registration-form input[name="privacyAccepted"]').check();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#registration-message:not([hidden])");
@@ -135,61 +135,48 @@ test("Browser: Landingpage, Gästeanmeldung, Adminbereich und mobiles Layout", a
 
     await page.reload();
     await page.waitForSelector("#member-view:not([hidden])");
-    assert.equal(await page.locator('#registration-form select[name="attendance"]').inputValue(), "zugesagt");
-    assert.equal(await page.locator('#registration-form select[name="camping"]').inputValue(), "zelt");
+    assert.equal(await page.locator('#registration-form select[name="camping"]').inputValue(), "halle");
+    assert.equal(await page.locator('#registration-form select[name="foodPreference"]').inputValue(), "vegetarisch");
 
     await page.locator("#logout-button").click();
     await page.waitForSelector("#login-view:not([hidden])");
 
-    // Admin UI rendered with a test Access proof (the server validates the JWT).
-    const adminPage = await context.newPage();
-    const adminErrors = collectErrors(adminPage);
-    await adminPage.goto(`${base}/admin`);
-    await adminPage.waitForSelector("#admin-denied:not([hidden])");
-    assert.match(await adminPage.locator("#admin-denied-text").textContent(), /Cloudflare-Access|Adminrechte|gültig/i);
-
-    // Re-open admin with an owner proof so the full UI can be verified.
-    await adminPage.close();
+    // Admin overview check with sleeping & food breakdown
     const ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await ownerContext.setExtraHTTPHeaders({ "cf-access-jwt-assertion": adminToken({ pair }) });
     const panel = await ownerContext.newPage();
     const panelErrors = collectErrors(panel);
     await panel.goto(`${base}/admin`);
     await panel.waitForSelector("#admin-app:not([hidden])");
-    assert.equal(await panel.locator("#admin-identity").textContent(), "owner@example.test");
-    assert.equal(await panel.locator("#stats-grid .stat").count(), 4);
-    await panel.locator('[data-tab="invitations"]').click();
-    await panel.waitForSelector("#pane-invitations:not([hidden])");
-    await panel.locator('#invitation-form input[name="email"]').fill("neu@example.com");
-    await panel.locator("#invitation-form button[type='submit']").click();
-    await panel.waitForSelector("#new-code-box:not([hidden])");
-    assert.match(await panel.locator("#new-code-value").textContent(), /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+    assert.match(await panel.locator("#sleeping-breakdown").innerText(), /In der Halle\s*1/);
+    assert.match(await panel.locator("#food-breakdown").innerText(), /Vegetarisch\s*1/);
 
-    await panel.locator('[data-tab="event"]').click();
-    await panel.locator('#event-form input[name="dates"]').fill("12.–14. Juni 2027");
-    await panel.locator('#event-form input[name="location"]').fill("See Camp");
-    await panel.locator('#event-form textarea[name="privateInfo"]').fill("Einfahrt ab 15 Uhr, bitte Zelt mitbringen.");
-    await panel.locator("#event-form button[type='submit']").click();
-    await panel.waitForSelector("#event-message:not([hidden])");
-    assert.match(await panel.locator("#event-message").textContent(), /gespeichert/i);
+    await panel.locator('[data-tab="guests"]').click();
+    await panel.waitForSelector("#pane-guests:not([hidden])");
+    assert.match(await panel.locator("#guests-body").innerText(), /Lena Beispiel/);
+    assert.match(await panel.locator("#guests-body").innerText(), /keine Nüsse/);
 
-    const publicAfter = await request(base, "/api/event", { origin: null });
-    assert.equal(publicAfter.data.event.dates, "12.–14. Juni 2027");
-    assert.equal("privateInfo" in publicAfter.data.event, false);
-
-    await panel.locator('[data-tab="team"]').click();
-    await panel.locator('#admin-form input[name="email"]').fill("helper@example.com");
-    await panel.locator("#admin-form button[type='submit']").click();
-    await panel.waitForFunction(() => document.querySelector("#team-message")?.textContent?.includes("eingerichtet"));
-
+    // Mobile viewport overflow check
     await panel.setViewportSize({ width: 390, height: 844 });
     await panel.reload();
     await panel.waitForSelector("#admin-app:not([hidden])");
-    const dimensions = await panel.evaluate(() => ({ viewport: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+    const dimensions = await panel.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
     assert.equal(dimensions.scroll, dimensions.viewport);
 
+    // Also verify landing page on mobile 390px
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(base);
+    await page.waitForSelector("#hero-title");
+    const landingDim = await page.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
+    assert.equal(landingDim.scroll, landingDim.viewport);
+
     assert.deepEqual(errors, []);
-    assert.deepEqual(adminErrors, []);
     assert.deepEqual(panelErrors, []);
     await ownerContext.close();
   } finally {

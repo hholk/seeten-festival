@@ -1,12 +1,66 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Seeten-Festival">
-  <rect width="64" height="64" rx="16" fill="#12358f"/>
-  <circle cx="32" cy="30" r="18" fill="#fff1c8"/>
-  <g fill="none" stroke="#12358f" stroke-width="3">
-    <ellipse cx="32" cy="30" rx="7" ry="17"/>
-    <ellipse cx="32" cy="30" rx="13" ry="17"/>
-    <path d="M15 30h34M18 21q14 5 28 0M18 39q14-5 28 0"/>
+  <defs>
+    <clipPath id="badgeClip">
+      <rect width="64" height="64" rx="16" />
+    </clipPath>
+    <clipPath id="discoClip">
+      <circle cx="32" cy="27" r="15.5" />
+    </clipPath>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0a286f" />
+      <stop offset="0.55" stop-color="#103a9e" />
+      <stop offset="1" stop-color="#165ebd" />
+    </linearGradient>
+    <linearGradient id="ballGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff8df" />
+      <stop offset="0.6" stop-color="#ffefc4" />
+      <stop offset="1" stop-color="#f3c16d" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#badgeClip)">
+    <rect width="64" height="64" fill="url(#bgGrad)" />
+    <!-- Subtle poster sunburst rays -->
+    <g opacity="0.28">
+      <path d="M32 27L0 0h18z" fill="#55d7b0" />
+      <path d="M32 27L64 0H46z" fill="#ff4c96" />
+      <path d="M32 27L64 20v16z" fill="#ffd24b" />
+      <path d="M32 27L0 20v16z" fill="#ffd24b" />
+    </g>
+    <!-- Golden halo ring -->
+    <circle cx="32" cy="27" r="20.5" fill="none" stroke="#ffd24b" stroke-width="1.6" stroke-dasharray="2.5 5" stroke-linecap="round" opacity="0.85" />
+    <!-- Hanging stem & mount -->
+    <line x1="32" y1="0" x2="32" y2="11" stroke="#fff6dd" stroke-width="2.6" />
+    <rect x="27" y="8" width="10" height="4.5" rx="2" fill="#ffd24b" stroke="#0a286f" stroke-width="1.5" />
+    <!-- Disco ball base -->
+    <circle cx="32" cy="27" r="15.5" fill="url(#ballGrad)" stroke="#0a286f" stroke-width="2.4" />
+    <!-- Colored mirror facets -->
+    <g clip-path="url(#discoClip)">
+      <rect x="20" y="13" width="6" height="5" fill="#ff4c96" />
+      <rect x="32" y="13" width="6" height="5" fill="#ffd24b" />
+      <rect x="26" y="18" width="6" height="5" fill="#1e69d8" />
+      <rect x="38" y="18" width="6" height="5" fill="#55d7b0" />
+      <rect x="17" y="23" width="6" height="5" fill="#55d7b0" />
+      <rect x="29" y="23" width="6" height="5" fill="#ff4c96" />
+      <rect x="38" y="28" width="6" height="5" fill="#ffd24b" />
+      <rect x="23" y="28" width="6" height="5" fill="#ffd24b" />
+      <rect x="29" y="33" width="6" height="5" fill="#1e69d8" />
+      <rect x="35" y="33" width="6" height="5" fill="#ff4c96" />
+      <g fill="none" stroke="#0a286f" stroke-width="1.6">
+        <ellipse cx="32" cy="27" rx="5.5" ry="15.5" />
+        <ellipse cx="32" cy="27" rx="11" ry="15.5" />
+        <line x1="16" y1="27" x2="48" y2="27" />
+        <path d="M18 20.5q14 4.5 28 0M18 33.5q14-4.5 28 0" />
+      </g>
+      <path d="M21 19c3-4 8-6.5 13-6.2" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" opacity="0.8" />
+    </g>
+    <!-- Four-point disco sparkle -->
+    <path d="M49 11c0 3.5-1.5 5-5 5.2 3.5.3 5 1.8 5 5.3.3-3.5 1.8-5 5.3-5.3-3.5-.2-5-1.7-5.3-5.2Z" fill="#fff6dd" />
+    <!-- Mint tent & pink peak + wave footer -->
+    <path d="M7 52L18 39l10 13Z" fill="#55d7b0" stroke="#0a286f" stroke-width="2" stroke-linejoin="round" />
+    <path d="M18 39l-2.2 13h5.5L21 43.5Z" fill="#ff4c96" />
+    <path d="M0 50c11-4 20-3 31 1 11 4 21 3 33-1v14H0Z" fill="#0a286f" />
+    <path d="M0 54.5c11-3.5 21-2.5 32 1 11 3.5 21 2.5 32-1v9.5H0Z" fill="#55d7b0" />
+    <path d="M0 58.5c12-2.5 22-2 32 1 10 2.8 20 2.5 32-.5v5H0Z" fill="#103a9e" />
   </g>
-  <rect x="25" y="6" width="14" height="5" rx="2" fill="#ffd34d"/>
-  <rect x="29" y="11" width="6" height="7" fill="#fff1c8"/>
-  <path d="M4 52c8-5 14-5 21 0s13 5 21 0 10-4 14-1v10H4Z" fill="#55d7b0"/>
+  <rect x="1.2" y="1.2" width="61.6" height="61.6" rx="15" fill="none" stroke="#ffd24b" stroke-width="2" opacity="0.9" />
 </svg>

@@ -21,13 +21,6 @@ function fmtDate(value) {
   return new Intl.DateTimeFormat("de-DE", { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
-function fmtShortDate(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toISOString().slice(0, 10);
-}
-
 async function api(path, options = {}) {
   const response = await fetch(path, {
     credentials: "same-origin",
@@ -77,84 +70,158 @@ function setMessage(selector, message, type = "ok") {
   element.hidden = !message;
 }
 
-function renderStats(stats, event) {
+const campingLabels = {
+  zelt: "Zelt",
+  camper: "Camper / Van",
+  wohnwagen: "Wohnwagen",
+  halle: "In der Halle",
+  ohne: "Heimschläfer",
+  noch_offen: "Noch offen",
+};
+
+const foodLabels = {
+  alles: "Alles",
+  vegetarisch: "Vegetarisch",
+  vegan: "Vegan",
+  sonstiges: "Sonstiges",
+  noch_offen: "Noch offen",
+};
+
+function renderPills(containerSelector, counts, labels) {
+  const list = $(containerSelector);
+  list.replaceChildren();
+  for (const [key, label] of Object.entries(labels)) {
+    const li = el("li");
+    li.append(el("span", "", label), el("strong", "", String(counts?.[key] || 0)));
+    list.append(li);
+  }
+}
+
+function renderStats(stats, event, mailProvider) {
   const grid = $("#stats-grid");
   grid.replaceChildren();
   const cards = [
-    ["Eingeladen", stats.invitations],
-    ["Zugesagt", stats.accepted],
-    ["Noch offen", stats.undecided],
-    ["Freie Plätze", stats.spotsLeft],
+    ["Zugesagt (Pers.)", `${stats.acceptedPeople ?? stats.accepted}`],
+    ["Anmeldungen", `${stats.invitations}`],
+    ["Noch offen", `${stats.undecided}`],
+    ["Freie Plätze", `${stats.spotsLeft}`],
   ];
   for (const [label, value] of cards) {
     const card = el("div", "stat");
     card.append(el("small", "", label), el("strong", "", String(value)));
     grid.append(card);
   }
-  const pct = Math.min(100, Math.round((stats.accepted / Math.max(1, event.capacity)) * 100));
+  const people = stats.acceptedPeople ?? stats.accepted;
+  const pct = Math.min(100, Math.round((people / Math.max(1, event.capacity)) * 100));
   const bar = $("#capacity-bar");
   bar.setAttribute("data-progress", String(Math.round(pct / 10) * 10));
   bar.setAttribute("aria-valuenow", String(pct));
-  $("#capacity-text").textContent = `${stats.accepted} von ${event.capacity} Plätzen zugesagt (${pct} %).`;
-  $("#stat-accepted").textContent = String(stats.accepted);
+  $("#capacity-text").textContent = `${people} von ${event.capacity} Plätzen zugesagt (${pct} %).`;
+  $("#stat-accepted").textContent = `${stats.accepted} (${people} Pers.)`;
   $("#stat-declined").textContent = String(stats.declined);
   $("#stat-undecided").textContent = String(stats.undecided);
   $("#stat-camping").textContent = String(stats.camping);
+
+  renderPills("#sleeping-breakdown", stats.campingTypes, campingLabels);
+  renderPills("#food-breakdown", stats.foodTypes, foodLabels);
+  $("#dietary-notes-summary").textContent =
+    stats.dietaryNotesCount > 0
+      ? `${stats.dietaryNotesCount} Person(en) haben Allergien oder besondere Essenswünsche angegeben.`
+      : "Bisher keine besonderen Allergien oder Essenshinweise eingetragen.";
+
+  const mailBanner = $("#mail-status-banner");
+  if (mailProvider === "none") {
+    mailBanner.textContent =
+      "Hinweis E-Mail-Versand: Noch kein Mail-API-Key (z. B. RESEND_API_KEY oder BREVO_API_KEY) hinterlegt. Persönliche Codes aus dem Tab ‚Einladungen‘ funktionieren sofort; für den automatischen E-Mail-Code-Versand bitte den Secret im Worker setzen.";
+    mailBanner.hidden = false;
+  } else {
+    mailBanner.textContent = `E-Mail-Versand für Anmeldecodes aktiv (${mailProvider}).`;
+    mailBanner.hidden = false;
+  }
 }
 
 function renderAudit(entries) {
   const list = $("#audit-list");
   list.replaceChildren();
+  if (!entries.length) {
+    list.append(el("li", "", "Noch keine Aktivitäten."));
+    return;
+  }
   list.replaceChildren(
-    ...entries.map((entry) => {
-      const item = el("li", "", `${fmtDate(entry.created_at)} · ${entry.action} · ${entry.actor}`);
-      return item;
-    }),
+    ...entries.map((entry) => el("li", "", `${fmtDate(entry.created_at)} · ${entry.action} · ${entry.actor}`)),
   );
-  if (!entries.length) list.append(el("li", "", "Noch keine Aktivitäten."));
 }
 
 function statusBadge(attendance) {
   if (attendance === "zugesagt") return el("span", "badge badge-yes", "zugesagt");
   if (attendance === "abgesagt") return el("span", "badge badge-no", "abgesagt");
-  return el("span", "badge", "noch offen");
+  return el("span", "badge badge-warn", "noch offen");
 }
-
-const campingLabels = {
-  noch_offen: "offen",
-  zelt: "Zelt",
-  wohnwagen: "Wohnwagen",
-  camper: "Camper / Van",
-  ohne: "ohne Übernachtung",
-};
 
 function renderGuests(invitations) {
   const body = $("#guests-body");
   body.replaceChildren();
-  if (!invitations.length) {
+  const query = ($("#guest-search")?.value || "").trim().toLowerCase();
+  const statusFilter = $("#guest-filter-status")?.value || "all";
+
+  const filtered = invitations.filter((item) => {
+    if (statusFilter !== "all" && (item.attendance || "noch_offen") !== statusFilter) return false;
+    if (!query) return true;
+    const hay = [
+      item.display_name,
+      item.name,
+      item.email,
+      campingLabels[item.camping],
+      foodLabels[item.food_preference],
+      item.food_notes,
+      item.notes,
+      item.arrival,
+      item.departure,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(query);
+  });
+
+  if (!filtered.length) {
     const tr = el("tr");
-    const td = el("td", "hint", "Noch keine Einladungen angelegt.");
+    const td = el("td", "hint", invitations.length ? "Keine Einträge für diesen Filter." : "Noch keine Anmeldungen vorhanden.");
     td.colSpan = 7;
     tr.append(td);
     body.append(tr);
     return;
   }
-  for (const item of invitations) {
+
+  for (const item of filtered) {
     const tr = el("tr");
-    const email = el("td");
-    email.append(el("span", "mono", item.email));
-    const name = el("td", "", item.display_name || item.name || "–");
-    const attendance = el("td");
-    attendance.append(item.revoked_at ? el("span", "badge badge-no", "widerrufen") : statusBadge(item.attendance));
-    const camping = el("td", "", campingLabels[item.camping] || "offen");
-    const travel = el("td", "", [item.arrival, item.departure].filter(Boolean).join(" / ") || "–");
-    const updated = el("td", "", fmtDate(item.registration_updated_at));
-    const actions = el("td");
+
+    const personTd = el("td");
+    const nameText = item.display_name || item.name || "Noch kein Name";
+    const countSuffix = Number(item.guests_count || 1) > 1 ? ` (${item.guests_count} Pers.)` : "";
+    personTd.append(el("strong", "", `${nameText}${countSuffix}`), document.createElement("br"), el("span", "mono hint", item.email));
+
+    const statusTd = el("td");
+    statusTd.append(item.revoked_at ? el("span", "badge badge-no", "widerrufen") : statusBadge(item.attendance));
+
+    const sleepTd = el("td", "", campingLabels[item.camping] || "Noch offen");
+
+    const foodTd = el("td");
+    foodTd.append(el("span", "", foodLabels[item.food_preference] || "Noch offen"));
+    if (item.food_notes) {
+      foodTd.append(document.createElement("br"), el("span", "hint", item.food_notes));
+    }
+
+    const travelTd = el("td", "", [item.arrival, item.departure].filter(Boolean).join(" → ") || "–");
+    const notesTd = el("td", "", item.notes || "–");
+
+    const actionsTd = el("td");
     const button = el("button", "btn btn-outline btn-small", "Bearbeiten");
     button.type = "button";
     button.dataset.editRegistration = item.id;
-    actions.append(button);
-    tr.append(email, name, attendance, camping, travel, updated, actions);
+    actionsTd.append(button);
+
+    tr.append(personTd, statusTd, sleepTd, foodTd, travelTd, notesTd, actionsTd);
     body.append(tr);
   }
 }
@@ -164,7 +231,7 @@ function renderInvitations(invitations) {
   body.replaceChildren();
   if (!invitations.length) {
     const tr = el("tr");
-    const td = el("td", "hint", "Noch keine Einladungen angelegt.");
+    const td = el("td", "hint", "Noch keine Konten oder Einladungen angelegt.");
     td.colSpan = 7;
     tr.append(td);
     body.append(tr);
@@ -173,8 +240,8 @@ function renderInvitations(invitations) {
   for (const item of invitations) {
     const tr = el("tr");
     tr.append(el("td", "mono", item.email));
-    tr.append(el("td", "", item.name || "–"));
-    tr.append(el("td", "mono", item.code_hint || "–"));
+    tr.append(el("td", "", item.display_name || item.name || "–"));
+    tr.append(el("td", "mono", item.code_hint || "E-Mail-Code"));
     const status = el("td");
     if (item.revoked_at) status.append(el("span", "badge badge-no", "widerrufen"));
     else if (item.expires_at && new Date(item.expires_at).getTime() < Date.now()) status.append(el("span", "badge badge-no", "abgelaufen"));
@@ -230,10 +297,11 @@ function renderAdmins(admins, isOwner) {
 
 function fillEventForm(event) {
   const form = $("#event-form");
-  for (const key of ["name", "claim", "dates", "location", "price", "capacity", "publicNote", "description", "privateInfo", "contactEmail"]) {
+  for (const key of ["name", "claim", "dates", "location", "locationDetail", "capacity", "publicNote", "description", "privateInfo", "contactEmail"]) {
     if (form.elements[key]) form.elements[key].value = event[key] ?? "";
   }
   form.elements.registrationOpen.checked = Boolean(event.registrationOpen);
+  form.elements.invitationOnly.checked = Boolean(event.invitationOnly);
 }
 
 async function refresh() {
@@ -249,7 +317,7 @@ async function refresh() {
     $("#admin-loading").hidden = true;
     $("#admin-denied").hidden = true;
     $("#admin-app").hidden = false;
-    renderStats(overview.stats, overview.event);
+    renderStats(overview.stats, overview.event, overview.mailProvider);
     renderAudit(overview.audit);
     renderGuests(invitations.invitations);
     renderInvitations(invitations.invitations);
@@ -270,21 +338,27 @@ async function refresh() {
 
 $$(".tab").forEach((tab) => tab.addEventListener("click", () => showPane(tab.dataset.tab)));
 $$("[data-open-tab]").forEach((button) => button.addEventListener("click", () => showPane(button.dataset.openTab)));
+$("#guest-search")?.addEventListener("input", () => renderGuests(state.invitations));
+$("#guest-filter-status")?.addEventListener("change", () => renderGuests(state.invitations));
 
 $("#invitation-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const data = Object.fromEntries(new FormData(form).entries());
+  data.sendEmail = form.elements.sendEmail.checked;
   setMessage("#invitation-message", "");
   const button = $("button[type='submit']", form);
   button.disabled = true;
   try {
     const result = await api("/admin/api/invitations", { method: "POST", body: JSON.stringify(data) });
     form.reset();
+    form.elements.sendEmail.checked = true;
     $("#new-code-value").textContent = result.code;
-    $("#new-code-email").textContent = `Für ${result.invitation.email} · einmalig sichtbar`;
+    $("#new-code-email").textContent = result.emailSent
+      ? `Für ${result.invitation.email} · auch per E-Mail verschickt`
+      : `Für ${result.invitation.email} · einmalig sichtbar`;
     $("#new-code-box").hidden = false;
-    setMessage("#invitation-message", "Einladung wurde angelegt.");
+    setMessage("#invitation-message", result.emailSent ? "Einladung angelegt und per E-Mail gesendet." : "Einladung wurde angelegt.");
     await refresh();
   } catch (error) {
     setMessage("#invitation-message", error.message, "error");
@@ -337,29 +411,32 @@ $("#invitations-body").addEventListener("click", async (event) => {
 $("#guests-body").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-edit-registration]");
   if (!button) return;
-  showPane("guests");
-  const row = button.closest("tr");
   const item = state.invitations.find((entry) => entry.id === button.dataset.editRegistration);
   if (!item) return;
-  const email = prompt("E-Mail des Gastes", item.email);
-  if (email === null) return;
-  const note = prompt("Interne Notiz (nur für Admins sichtbar, optional)", item.notes || "");
-  if (note === null) return;
   const attendance = prompt("Teilnahme: zugesagt, abgesagt oder noch_offen", item.attendance || "noch_offen");
   if (attendance === null) return;
-  const camping = prompt("Übernachtung: noch_offen, zelt, wohnwagen, camper oder ohne", item.camping || "noch_offen");
+  const camping = prompt("Schlafen: zelt, camper, wohnwagen, halle, ohne oder noch_offen", item.camping || "noch_offen");
   if (camping === null) return;
+  const foodPreference = prompt("Essen: alles, vegetarisch, vegan, sonstiges oder noch_offen", item.food_preference || "noch_offen");
+  if (foodPreference === null) return;
+  const foodNotes = prompt("Allergien / Essenswünsche (optional)", item.food_notes || "");
+  if (foodNotes === null) return;
+  const note = prompt("Mitbringsel / Notiz (optional)", item.notes || "");
+  if (note === null) return;
   api(`/admin/api/registrations/${item.id}`, {
     method: "PUT",
     body: JSON.stringify({
       displayName: item.display_name || item.name || "",
+      guestsCount: item.guests_count || 1,
       attendance,
       camping,
+      foodPreference,
+      foodNotes,
       arrival: item.arrival || "",
       departure: item.departure || "",
       notes: note,
     }),
-  }).then(refresh).catch((error) => setMessage("#invitation-message", error.message, "error"));
+  }).then(refresh).catch((error) => showError(error.message));
 });
 
 $("#event-form").addEventListener("submit", async (event) => {
@@ -368,6 +445,7 @@ $("#event-form").addEventListener("submit", async (event) => {
   const data = Object.fromEntries(new FormData(form).entries());
   data.capacity = Number(data.capacity);
   data.registrationOpen = form.elements.registrationOpen.checked;
+  data.invitationOnly = form.elements.invitationOnly.checked;
   setMessage("#event-message", "");
   const button = $("button[type='submit']", form);
   button.disabled = true;

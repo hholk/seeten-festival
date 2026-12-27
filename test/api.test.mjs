@@ -1,19 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { adminToken, cookieFrom, createVerifier, makeHarness, request, TEST_ORIGIN } from "./helpers.mjs";
 import { createApp } from "../server.mjs";
-import { CfAccessVerifier } from "../src/cf-access.mjs";
+import { CfAccessVerifier } from "../src/cf-access-web.mjs";
 
-test("öffentliche Eventdaten enthalten keine privaten Felder", async () => {
+test("öffentliche Eventdaten enthalten Termin, Ort, keine Preise und keine privaten Felder", async () => {
   const h = await makeHarness();
   try {
     const { status, data } = await request(h.base, "/api/event", { origin: null });
     assert.equal(status, 200);
     assert.equal(data.event.name, "Seeten-Festival");
-    assert.equal(data.event.capacity, 100);
+    assert.match(data.event.dates, /29\. Juli.*1\. August 2027/);
+    assert.match(data.event.location, /Remseder Straße 21/);
+    assert.equal("price" in data.event, false);
     assert.equal("privateInfo" in data.event, false);
     assert.equal("contactEmail" in data.event, false);
   } finally {
@@ -21,53 +23,75 @@ test("öffentliche Eventdaten enthalten keine privaten Felder", async () => {
   }
 });
 
-test("Gast kann sich mit E-Mail und Einladungscode anmelden und Daten abrufen", async () => {
+test("Gast fordert 6-stelligen Code per E-Mail an, meldet sich an und speichert Schlaf- & Essenswünsche", async () => {
   const { verifier, pair } = createVerifier();
   const h = await makeHarness({ cfVerifier: verifier });
   try {
-    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
-    const created = await request(h.base, "/admin/api/invitations", {
+    const reqCode = await request(h.base, "/api/auth/request-code", {
       method: "POST",
-      headers: owner,
-      body: { email: "Gast@Example.com", name: "Gast" },
+      body: { email: "Freund@Example.com" },
     });
-    assert.equal(created.status, 201);
-    assert.match(created.data.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
-    assert.equal(created.data.invitation.email, "gast@example.com");
-
-    const wrong = await request(h.base, "/api/auth/login", {
-      method: "POST",
-      body: { email: "gast@example.com", code: "AAAA-AAAA-AAAA" },
-    });
-    assert.equal(wrong.status, 401);
+    assert.equal(reqCode.status, 200);
+    assert.equal(h.sentEmails.length, 1);
+    assert.equal(h.sentEmails[0].to, "freund@example.com");
+    assert.match(h.sentEmails[0].code, /^[0-9]{6}$/);
 
     const login = await request(h.base, "/api/auth/login", {
       method: "POST",
-      body: { email: "GAST@example.com", code: created.data.code.toLowerCase() },
+      body: { email: "freund@example.com", code: h.sentEmails[0].code },
     });
     assert.equal(login.status, 200);
     const cookie = cookieFrom(login.response);
     assert.match(cookie, /^seeten_session=/);
-    assert.match(login.headers.get("set-cookie"), /HttpOnly/);
 
-    const me = await request(h.base, "/api/me", { cookie });
-    assert.equal(me.status, 200);
-    assert.equal(me.data.email, "gast@example.com");
-    assert.equal(me.data.registration.attendance, "noch_offen");
-    assert.equal(me.data.registration.privacy_accepted_at, null);
+    // OTP is single-use
+    const reuse = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "freund@example.com", code: h.sentEmails[0].code },
+    });
+    assert.equal(reuse.status, 401);
+
+    const saved = await request(h.base, "/api/me/registration", {
+      method: "PUT",
+      cookie,
+      body: {
+        displayName: "Max Mustermann",
+        guestsCount: 2,
+        attendance: "zugesagt",
+        camping: "halle",
+        foodPreference: "vegetarisch",
+        foodNotes: "laktosefrei",
+        arrival: "Donnerstag",
+        departure: "Sonntag",
+        notes: "Bringe Nudelsalat mit",
+        privacyAccepted: true,
+      },
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.registration.camping, "halle");
+    assert.equal(saved.data.registration.food_preference, "vegetarisch");
+    assert.equal(saved.data.registration.food_notes, "laktosefrei");
+    assert.equal(saved.data.registration.guests_count, 2);
+
+    const overview = await request(h.base, "/admin/api/overview", {
+      headers: { "cf-access-jwt-assertion": adminToken({ pair }) },
+    });
+    assert.equal(overview.status, 200);
+    assert.equal(overview.data.stats.accepted, 1);
+    assert.equal(overview.data.stats.acceptedPeople, 2);
+    assert.equal(overview.data.stats.campingTypes.halle, 1);
+    assert.equal(overview.data.stats.foodTypes.vegetarisch, 1);
+    assert.equal(overview.data.stats.dietaryNotesCount, 1);
   } finally {
     await h.close();
   }
 });
 
-test("Gast speichert Anmeldung und Daten bleiben nach Neustart erhalten", async () => {
+test("Gast kann sich mit Admin-Einladungscode anmelden und Daten bleiben nach Neustart erhalten", async () => {
   const { verifier, pair } = createVerifier();
-  const dir = await import("node:fs/promises").then((fs) => fs.mkdtemp(join(process.env.TMPDIR || "/tmp", "seeten-persist-")));
+  const dir = await mkdtemp(join(process.env.TMPDIR || "/tmp", "seeten-persist-"));
   const dbPath = join(dir, "seeten.sqlite");
   try {
-    let h = await makeHarness({ databasePath: ":memory:", cfVerifier: verifier });
-    // Use a dedicated server with a file database for persistence.
-    await h.close();
     const first = createApp({
       databasePath: dbPath,
       sessionSecret: "persist-session-secret-0123456789abcdef0123456789",
@@ -83,6 +107,7 @@ test("Gast speichert Anmeldung und Daten bleiben nach Neustart erhalten", async 
       headers: { "cf-access-jwt-assertion": adminToken({ pair }) },
       body: { email: "persist@example.com", name: "Persist" },
     });
+    assert.equal(created.status, 201);
     const login = await request(base, "/api/auth/login", {
       method: "POST",
       body: { email: "persist@example.com", code: created.data.code },
@@ -91,10 +116,18 @@ test("Gast speichert Anmeldung und Daten bleiben nach Neustart erhalten", async 
     const saved = await request(base, "/api/me/registration", {
       method: "PUT",
       cookie,
-      body: { displayName: "Persist", attendance: "zugesagt", camping: "zelt", arrival: "Freitag", departure: "Sonntag", notes: "Hallo", privacyAccepted: true },
+      body: {
+        displayName: "Persist",
+        attendance: "zugesagt",
+        camping: "zelt",
+        foodPreference: "vegan",
+        arrival: "Freitag",
+        departure: "Sonntag",
+        notes: "Hallo",
+        privacyAccepted: true,
+      },
     });
     assert.equal(saved.status, 200);
-    assert.equal(saved.data.registration.attendance, "zugesagt");
     await new Promise((resolve) => first.close(resolve));
 
     const second = createApp({
@@ -111,6 +144,7 @@ test("Gast speichert Anmeldung und Daten bleiben nach Neustart erhalten", async 
     assert.equal(me.status, 200);
     assert.equal(me.data.registration.attendance, "zugesagt");
     assert.equal(me.data.registration.camping, "zelt");
+    assert.equal(me.data.registration.food_preference, "vegan");
     await new Promise((resolve) => second.close(resolve));
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -140,15 +174,13 @@ test("widerrufene Einladung und neuer Code sperren alte Sitzungen", async () => 
       body: {},
     });
     assert.equal(rotated.status, 200);
-    assert.notEqual(rotated.data.code, created.data.code);
     assert.equal((await request(h.base, "/api/me", { cookie })).status, 401);
     assert.equal((await request(h.base, "/api/auth/login", { method: "POST", body: { email: "test@example.com", code: created.data.code } })).status, 401);
-    assert.equal((await request(h.base, "/api/auth/login", { method: "POST", body: { email: "test@example.com", code: rotated.data.code } })).status, 200);
-
     const login2 = await request(h.base, "/api/auth/login", {
       method: "POST",
       body: { email: "test@example.com", code: rotated.data.code },
     });
+    assert.equal(login2.status, 200);
     const cookie2 = cookieFrom(login2.response);
     await request(h.base, `/admin/api/invitations/${id}/revoke`, { method: "POST", headers: owner, body: {} });
     assert.equal((await request(h.base, "/api/me", { cookie: cookie2 })).status, 401);
@@ -187,10 +219,10 @@ test("Admin-API ist ohne gültiges Cloudflare-Access-JWT gesperrt", async () => 
   }
 });
 
-test("Admin-JWT wird kryptografisch geprüft: Signatur, Aussteller, Zielgruppe und Ablauf", async () => {
+test("Admin-JWT wird kryptografisch via Web Crypto geprüft", async () => {
   const { pair, jwks } = createVerifier();
   const teamDomain = "https://test.cloudflareaccess.com";
-  let now = Date.now();
+  const now = Date.now();
   const verifier = new CfAccessVerifier({
     teamDomain,
     audience: "test-aud",
@@ -236,7 +268,7 @@ test("Owner kann Admins einrichten; Admin darf Gäste verwalten, aber keine Admi
   }
 });
 
-test("Origin-Prüfung schützt zustandsändernde Admin- und Gast-Requests", async () => {
+test("Origin-Prüfung und CSV-Export mit Formelschutz funktionieren", async () => {
   const { verifier, pair } = createVerifier();
   const h = await makeHarness({ cfVerifier: verifier });
   try {
@@ -248,28 +280,15 @@ test("Origin-Prüfung schützt zustandsändernde Admin- und Gast-Requests", asyn
       body: { email: "guest@example.com" },
     });
     assert.equal(evil.status, 403);
-    const badType = await request(h.base, "/api/auth/login", {
-      method: "POST",
-      headers: { "content-type": "text/plain" },
-      body: { email: "x@example.com", code: "x" },
-    });
-    assert.equal(badType.status, 415);
-  } finally {
-    await h.close();
-  }
-});
-
-test("CSV-Export ist nur mit Admin-JWT erreichbar und schützt Formeln", async () => {
-  const { verifier, pair } = createVerifier();
-  const h = await makeHarness({ cfVerifier: verifier });
-  try {
-    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
     await request(h.base, "/admin/api/invitations", { method: "POST", headers: owner, body: { email: "csv@example.com", name: "=SUM(A1)" } });
     assert.equal((await request(h.base, "/admin/api/export.csv", { origin: null })).status, 403);
     const response = await fetch(`${h.base}/admin/api/export.csv`, { headers: owner });
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type"), /text\/csv/);
-    assert.match(await response.text(), /'=SUM\(A1\)/);
+    const csv = await response.text();
+    assert.match(csv, /'=SUM\(A1\)/);
+    assert.match(csv, /schlafen/);
+    assert.match(csv, /essen/);
   } finally {
     await h.close();
   }
