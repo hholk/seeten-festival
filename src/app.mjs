@@ -98,14 +98,29 @@ function contentRecordToMap(rows = []) {
   return map;
 }
 
-function publicContent(rows = []) {
+function publicContent(rows = [], event = null) {
   const byKey = Object.fromEntries(rows.map((row) => [row.content_key, row.value_html || ""]));
+  const fallbacks = {
+    ...CONTENT_DEFAULTS,
+    ...(event?.claim ? { landing_hero: event.claim } : {}),
+    ...(event?.publicNote ? { landing_disclaimer: event.publicNote } : {}),
+  };
   const result = {};
   for (const key of CONTENT_KEYS) {
     const custom = byKey[key];
-    result[key] = typeof custom === "string" && custom.trim() ? custom : sanitizeRichText(CONTENT_DEFAULTS[key]);
+    result[key] = typeof custom === "string" && custom.trim() ? custom : sanitizeRichText(fallbacks[key]);
   }
   return result;
+}
+
+function sanitizePhotoAlbumTitle(raw) {
+  const stripped = String(raw || "")
+    .replace(/<(script|style|iframe|object|embed)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return stripped || "Google-Fotos-Album";
 }
 
 function publicPhotoAlbum(setting) {
@@ -114,7 +129,7 @@ function publicPhotoAlbum(setting) {
   if (!validated.ok || !validated.url) return null;
   return {
     url: validated.url,
-    title: sanitizeRichText(setting.title || "Google-Fotos-Album", { maxLength: 120 }) || "Google-Fotos-Album",
+    title: sanitizePhotoAlbumTitle(setting.title),
     updatedAt: setting.updatedAt || null,
   };
 }
@@ -130,8 +145,7 @@ function parsePhotoAlbum(raw) {
     const validated = validatePhotoAlbumUrl(raw.url);
     if (!validated.ok) return { ok: false, error: validated.error };
     if (!validated.url) return { ok: true, value: null };
-    const title = String(raw.title || "Google-Fotos-Album").replace(/<[^>]*>/g, "").trim().slice(0, 120) || "Google-Fotos-Album";
-    return { ok: true, value: { url: validated.url, title } };
+    return { ok: true, value: { url: validated.url, title: sanitizePhotoAlbumTitle(raw.title) } };
   }
   return { ok: false, error: "Fotoalbum-Einstellung ist ungültig." };
 }
@@ -341,12 +355,13 @@ export async function handleApiRequest(request, env, options = {}) {
   }
 
   if (method === "GET" && pathname === "/api/content") {
-    const [rows, albumSetting] = await Promise.all([
+    const [rows, albumSetting, event] = await Promise.all([
       getContentBlocks(db),
       getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
+      getEvent(db),
     ]);
     return jsonResponse(200, {
-      content: publicContent(rows),
+      content: publicContent(rows, event),
       photoAlbum: publicPhotoAlbum(albumSetting),
     });
   }

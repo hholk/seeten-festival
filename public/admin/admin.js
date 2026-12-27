@@ -583,7 +583,7 @@ async function refresh() {
     const optional = await Promise.allSettled([
       api("/admin/api/answers"),
       api("/admin/api/todos"),
-      api("/admin/api/newsletter"),
+      api(`/admin/api/newsletter?audience=${encodeURIComponent($("#newsletter-audience")?.value || "all")}`),
     ]);
     const optionalLabels = ["Antworten", "Todos", "Newsletter"];
     const optionalErrors = [];

@@ -808,3 +808,69 @@ test("Admin-Content: Roh-HTML-Länge > 16000 wird mit 413 abgelehnt, bevor gekü
     await h.close();
   }
 });
+
+test("Öffentliche Inhalte übernehmen Event-Claim/Hinweis, solange kein WYSIWYG-Override gesetzt ist", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const updated = await request(h.base, "/admin/api/event", {
+      method: "PUT",
+      headers: owner,
+      body: {
+        name: "Seeten-Festival",
+        claim: "Sommer. Wiese. Freunde.",
+        dates: "29. Juli – 1. August 2027",
+        location: "Remseder Straße 21, 49196 Bad Laer",
+        locationDetail: "Linker Teil der Halle",
+        capacity: 100,
+        publicNote: "Eigener Hinweis aus den Festivaldaten.",
+        description: "Beschreibung",
+        privateInfo: "",
+        contactEmail: "",
+        registrationOpen: true,
+        invitationOnly: false,
+      },
+    });
+    assert.equal(updated.status, 200);
+    const content = await request(h.base, "/api/content");
+    assert.equal(content.status, 200);
+    assert.equal(content.data.content.landing_hero, "Sommer. Wiese. Freunde.");
+    assert.equal(content.data.content.landing_disclaimer, "Eigener Hinweis aus den Festivaldaten.");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Fotoalbum-Titel bewahrt Sonderzeichen (&) über mehrere Speicherzyklen und entfernt Script-Blöcke", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const save1 = await request(h.base, "/admin/api/photo-album", {
+      method: "PUT",
+      headers: owner,
+      body: { photoAlbumUrl: "https://photos.app.goo.gl/abc123", title: "Seeten & Gäste" },
+    });
+    assert.equal(save1.status, 200);
+    assert.equal(save1.data.photoAlbum.title, "Seeten & Gäste");
+
+    const save2 = await request(h.base, "/admin/api/photo-album", {
+      method: "PUT",
+      headers: owner,
+      body: { photoAlbumUrl: "https://photos.app.goo.gl/abc123", title: save1.data.photoAlbum.title },
+    });
+    assert.equal(save2.status, 200);
+    assert.equal(save2.data.photoAlbum.title, "Seeten & Gäste");
+
+    const scriptSave = await request(h.base, "/admin/api/photo-album", {
+      method: "PUT",
+      headers: owner,
+      body: { photoAlbumUrl: "https://photos.app.goo.gl/abc123", title: "<script>alert(1)</script>Seeten" },
+    });
+    assert.equal(scriptSave.status, 200);
+    assert.equal(scriptSave.data.photoAlbum.title, "Seeten");
+  } finally {
+    await h.close();
+  }
+});
