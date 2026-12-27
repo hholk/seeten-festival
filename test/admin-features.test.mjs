@@ -136,15 +136,22 @@ test("Fotoalbum-URL-Validierung akzeptiert nur https-Google-Links und speichert 
     const bad = await request(h.base, "/admin/api/photo-album", {
       method: "PUT",
       headers: owner,
-      body: { url: "javascript:alert(1)" },
+      body: { photoAlbumUrl: "javascript:alert(1)" },
     });
     assert.equal(bad.status, 400);
+    // Leeres Objekt darf ein gespeichertes Album nicht stillschweigend löschen.
+    const missingField = await request(h.base, "/admin/api/photo-album", {
+      method: "PUT",
+      headers: owner,
+      body: {},
+    });
+    assert.equal(missingField.status, 400);
     assert.equal((await request(h.base, "/api/content", { origin: null })).data.photoAlbum, null);
 
     const good = await request(h.base, "/admin/api/photo-album", {
       method: "PUT",
       headers: owner,
-      body: { url: "https://photos.app.goo.gl/AbCdEf123456", title: "Seeten 2027 <script>" },
+      body: { photoAlbumUrl: "https://photos.app.goo.gl/AbCdEf123456", title: "Seeten 2027 <script>" },
     });
     assert.equal(good.status, 200);
     assert.equal(good.data.photoAlbum.url, "https://photos.app.goo.gl/AbCdEf123456");
@@ -152,7 +159,12 @@ test("Fotoalbum-URL-Validierung akzeptiert nur https-Google-Links und speichert 
     assert.equal(pub.data.photoAlbum.url, "https://photos.app.goo.gl/AbCdEf123456");
     assert.doesNotMatch(pub.data.photoAlbum.title, /<script>/);
 
-    const cleared = await request(h.base, "/admin/api/photo-album", { method: "PUT", headers: owner, body: { url: "" } });
+    // Erneutes leeres Objekt lässt das gespeicherte Album unangetastet.
+    const emptyAgain = await request(h.base, "/admin/api/photo-album", { method: "PUT", headers: owner, body: {} });
+    assert.equal(emptyAgain.status, 400);
+    assert.equal((await request(h.base, "/api/content", { origin: null })).data.photoAlbum.url, "https://photos.app.goo.gl/AbCdEf123456");
+
+    const cleared = await request(h.base, "/admin/api/photo-album", { method: "PUT", headers: owner, body: { photoAlbumUrl: "" } });
     assert.equal(cleared.status, 200);
     assert.equal(cleared.data.photoAlbum, null);
     assert.equal((await request(h.base, "/api/content", { origin: null })).data.photoAlbum, null);
@@ -383,5 +395,416 @@ test("Lokaler SQLite-Loader lädt alle Migrationen in Reihenfolge idempotent", a
     second.close();
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("privacyAccepted wird strikt geprüft: Zeichenkette \"false\" und truthy Strings reichen nicht", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const created = await request(h.base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      body: { email: "privacy@example.com" },
+    });
+    const login = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "privacy@example.com", code: created.data.code },
+    });
+    const cookie = cookieFrom(login.response);
+
+    for (const truthy of ["false", "true", "1", 1, "yes", {}]) {
+      const rejected = await request(h.base, "/api/me/registration", {
+        method: "PUT",
+        cookie,
+        body: { displayName: "Strict", attendance: "zugesagt", privacyAccepted: truthy },
+      });
+      assert.equal(rejected.status, 400, `privacyAccepted=${JSON.stringify(truthy)} darf nicht akzeptiert werden`);
+    }
+    const registration = await h.server.appDb
+      .prepare("SELECT privacy_accepted_at FROM registrations WHERE invitation_id = ?")
+      .bind(created.data.invitation.id)
+      .first();
+    assert.equal(registration.privacy_accepted_at, null);
+
+    const accepted = await request(h.base, "/api/me/registration", {
+      method: "PUT",
+      cookie,
+      body: { displayName: "Strict", attendance: "zugesagt", privacyAccepted: true },
+    });
+    assert.equal(accepted.status, 200);
+    assert.ok(accepted.data.registration.privacy_accepted_at);
+
+    // Nach einmaliger Zustimmung darf ohne Flag aktualisiert werden; ein String "false" überschreibt nichts.
+    const update = await request(h.base, "/api/me/registration", {
+      method: "PUT",
+      cookie,
+      body: { displayName: "Strict 2", attendance: "zugesagt", privacyAccepted: "false" },
+    });
+    assert.equal(update.status, 200);
+    assert.ok(update.data.registration.privacy_accepted_at);
+    assert.equal(update.data.registration.display_name, "Strict 2");
+  } finally {
+    await h.close();
+  }
+});
+
+test("Rollover-Daten werden bei Einladungen und Todos abgelehnt", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    for (const invalid of ["2026-02-31", "2026-02-30", "2026-04-31", "2026-13-01", "2026-00-10"]) {
+      const invitation = await request(h.base, "/admin/api/invitations", {
+        method: "POST",
+        headers: owner,
+        body: { email: `date-${invalid}@example.com`, expiresAt: invalid },
+      });
+      assert.equal(invitation.status, 400, `expiresAt ${invalid} muss abgelehnt werden`);
+
+      const todo = await request(h.base, "/admin/api/todos", {
+        method: "POST",
+        headers: owner,
+        body: { title: "Datumstest", due_date: invalid },
+      });
+      assert.equal(todo.status, 400, `due_date ${invalid} muss abgelehnt werden`);
+    }
+    // Gültige Daten (inkl. Schaltjahr 2028) bleiben erlaubt.
+    const leap = await request(h.base, "/admin/api/todos", {
+      method: "POST",
+      headers: owner,
+      body: { title: "Schaltjahr", due_date: "2028-02-29" },
+    });
+    assert.equal(leap.status, 201);
+    assert.equal(leap.data.todo.due_date, "2028-02-29");
+    const invitation = await request(h.base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      body: { email: "date-ok@example.com", expiresAt: "2027-07-29" },
+    });
+    assert.equal(invitation.status, 201);
+    assert.equal(invitation.data.invitation.email, "date-ok@example.com");
+  } finally {
+    await h.close();
+  }
+});
+
+test("OTP-Login wird abgelehnt, sobald die Einladung abgelaufen ist", async () => {
+  let clock = Date.parse("2026-12-27T12:00:00.000Z");
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier, now: () => clock });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const created = await request(h.base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      body: { email: "expired@example.com", expiresAt: "2026-12-26" },
+    });
+    assert.equal(created.status, 201);
+    assert.ok(created.data.invitation.id);
+    assert.equal(created.data.invitation.id.length > 0, true);
+
+    const reqCode = await request(h.base, "/api/auth/request-code", {
+      method: "POST",
+      body: { email: "expired@example.com" },
+    });
+    assert.equal(reqCode.status, 200);
+    assert.equal(h.sentEmails.length, 1);
+
+    // OTP ist noch 15 Minuten gültig, die Einladung ist aber bereits am Vortag abgelaufen.
+    const captured = h.sentEmails[0].code;
+    clock += 60 * 1000;
+    const rejected = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "expired@example.com", code: captured },
+    });
+    assert.equal(rejected.status, 401);
+    assert.equal(cookieFrom(rejected.response), "");
+
+    // Einladungscode funktioniert nach Ablauf ebenfalls nicht mehr.
+    const inviteRejected = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "expired@example.com", code: created.data.code },
+    });
+    assert.equal(inviteRejected.status, 401);
+
+    // Einladung, die erst am aktuellen Tag (23:59:59.999Z) abläuft, bleibt für OTP-Login gültig.
+    const fresh = await request(h.base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      body: { email: "active@example.com", expiresAt: "2026-12-27" },
+    });
+    const freshReq = await request(h.base, "/api/auth/request-code", {
+      method: "POST",
+      body: { email: "active@example.com" },
+    });
+    assert.equal(freshReq.status, 200);
+    const freshCode = h.sentEmails[h.sentEmails.length - 1].code;
+    const login = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "active@example.com", code: freshCode },
+    });
+    assert.equal(login.status, 200);
+    assert.match(cookieFrom(login.response), /^seeten_session=/);
+    assert.ok(fresh.data.invitation.id);
+
+    // Einladung ohne Ablaufdatum bleibt für OTP-Logins nutzbar.
+    const forever = await request(h.base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      body: { email: "forever@example.com" },
+    });
+    const foreverReq = await request(h.base, "/api/auth/request-code", {
+      method: "POST",
+      body: { email: "forever@example.com" },
+    });
+    assert.equal(foreverReq.status, 200);
+    const foreverCode = h.sentEmails[h.sentEmails.length - 1].code;
+    const foreverLogin = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "forever@example.com", code: foreverCode },
+    });
+    assert.equal(foreverLogin.status, 200);
+    assert.match(cookieFrom(foreverLogin.response), /^seeten_session=/);
+    assert.ok(forever.data.invitation.id);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Kapazität wird gegen zugesagte Personen geprüft, nicht gegen Anmeldezeilen", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const guest = await request(h.base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      body: { email: "gruppe@example.com", name: "Gruppe" },
+    });
+    const login = await request(h.base, "/api/auth/login", {
+      method: "POST",
+      body: { email: "gruppe@example.com", code: guest.data.code },
+    });
+    const cookie = cookieFrom(login.response);
+    const saved = await request(h.base, "/api/me/registration", {
+      method: "PUT",
+      cookie,
+      body: { displayName: "Gruppe", guestsCount: 5, attendance: "zugesagt", privacyAccepted: true },
+    });
+    assert.equal(saved.status, 200);
+
+    // 1 Anmeldezeile, aber 5 Personen: Kapazität 3 liegt unter den Personen und muss abgelehnt werden.
+    const tooSmall = await request(h.base, "/admin/api/event", {
+      method: "PUT",
+      headers: owner,
+      body: { capacity: 3 },
+    });
+    assert.equal(tooSmall.status, 400);
+
+    const exact = await request(h.base, "/admin/api/event", {
+      method: "PUT",
+      headers: owner,
+      body: { capacity: 5 },
+    });
+    assert.equal(exact.status, 200);
+    assert.equal(exact.data.event.capacity, 5);
+
+    const stats = await request(h.base, "/admin/api/overview", { headers: owner });
+    assert.equal(stats.data.stats.accepted, 1);
+    assert.equal(stats.data.stats.acceptedPeople, 5);
+    assert.equal(stats.data.stats.spotsLeft, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("consumeLoginCode ist atomar und neue Codes invalidieren ältere", async () => {
+  const h = await makeHarness({ sendMail: false });
+  try {
+    const db = h.server.appDb;
+    const { createLoginCode, consumeLoginCode, findActiveLoginCodes } = await import("../src/d1-store.mjs");
+    const now = Date.parse("2026-12-27T12:00:00.000Z");
+    const expires = new Date(now + 15 * 60 * 1000).toISOString();
+    const firstId = await createLoginCode(db, { email: "otp@example.com", codeHash: "hash-1", expiresAt: expires }, now);
+    const secondId = await createLoginCode(db, { email: "otp@example.com", codeHash: "hash-2", expiresAt: expires }, now + 1000);
+    const active = await findActiveLoginCodes(db, "otp@example.com", now + 2000);
+    assert.equal(active.length, 1);
+    assert.equal(active[0].id, secondId);
+    assert.equal(await consumeLoginCode(db, firstId, now + 3000), false);
+    assert.equal(await consumeLoginCode(db, secondId, now + 3000), true);
+    assert.equal(await consumeLoginCode(db, secondId, now + 4000), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Mailer: Resend/Brevo-Fetch-Fehler werden als { ok: false } zurückgegeben", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => {
+    throw new TypeError("network down");
+  };
+  try {
+    const resend = await sendNewsletterEmail(
+      { RESEND_API_KEY: "re_test" },
+      { subject: "Test", text: "Inhalt", recipients: ["a@example.com"] },
+    );
+    assert.equal(resend.ok, false);
+    assert.equal(resend.sent, 0);
+    assert.equal(resend.failed, 1);
+    assert.match(resend.failures[0].error, /network down/);
+
+    const brevo = await sendNewsletterEmail(
+      { BREVO_API_KEY: "xkeysib-test" },
+      { subject: "Test", text: "Inhalt", recipients: ["a@example.com"] },
+    );
+    assert.equal(brevo.ok, false);
+    assert.equal(brevo.failed, 1);
+    assert.match(brevo.failures[0].error, /network down/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("touchSession schreibt last_seen_at höchstens alle 5 Minuten", async () => {
+  const h = await makeHarness({ sendMail: false });
+  try {
+    const db = h.server.appDb;
+    const { createSession, touchSession } = await import("../src/d1-store.mjs");
+    const t0 = Date.parse("2026-12-27T12:00:00.000Z");
+    // Foreign key auf invitations: Zeile direkt anlegen
+    await db
+      .prepare(
+        "INSERT INTO invitations (id, email, code_issued_at, created_by, created_at, updated_at) VALUES ('inv-1','touch@example.com',?,'self',?,?)",
+      )
+      .bind(new Date(t0).toISOString(), new Date(t0).toISOString(), new Date(t0).toISOString())
+      .run();
+    await createSession(db, "hash-touch", "inv-1", new Date(t0 + 86400000).toISOString(), t0);
+    const read = async () => (await db.prepare("SELECT last_seen_at FROM sessions WHERE token_hash = 'hash-touch'").first()).last_seen_at;
+    assert.equal(await read(), new Date(t0).toISOString());
+    await touchSession(db, "hash-touch", t0 + 60 * 1000);
+    assert.equal(await read(), new Date(t0).toISOString());
+    await touchSession(db, "hash-touch", t0 + 4 * 60 * 1000);
+    assert.equal(await read(), new Date(t0).toISOString());
+    await touchSession(db, "hash-touch", t0 + 5 * 60 * 1000 + 1);
+    assert.equal(await read(), new Date(t0 + 5 * 60 * 1000 + 1).toISOString());
+    await touchSession(db, "hash-touch", t0 + 6 * 60 * 1000);
+    assert.equal(await read(), new Date(t0 + 5 * 60 * 1000 + 1).toISOString());
+  } finally {
+    await h.close();
+  }
+});
+
+test("Footer: OTP- und Einladungsmails nutzen die konfigurierte APP_ORIGIN statt des Host-Headers", async () => {
+  const { verifier, pair } = createVerifier();
+  const sentEmails = [];
+  const { createApp } = await import("../server.mjs");
+  const dir = await mkdtemp(join(tmpdir(), "seeten-origin-"));
+  const app = createApp({
+    databasePath: join(dir, "o.sqlite"),
+    sessionSecret: "origin-session-secret-0123456789abcdef0123456789",
+    codePepper: "origin-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: ["https://seeten.example.com/", "https://www.seeten.example.com///"],
+    sendMail: async (mail) => { sentEmails.push(mail); },
+  });
+  await new Promise((resolve) => app.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  try {
+    const reqCode = await request(base, "/api/auth/request-code", {
+      method: "POST",
+      origin: "https://seeten.example.com",
+      body: { email: "origin@example.com" },
+    });
+    assert.equal(reqCode.status, 200);
+    assert.match(sentEmails[0].html, /https:\/\/seeten\.example\.com\/anmeldung/);
+    assert.doesNotMatch(sentEmails[0].html, /127\.0\.0\.1/);
+
+    // Zweite erlaubte Origin mit Slash-Varianten wird beim Origin-Matching normalisiert.
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const created = await request(base, "/admin/api/invitations", {
+      method: "POST",
+      headers: owner,
+      origin: "https://www.seeten.example.com",
+      body: { email: "origin-invite@example.com", sendEmail: true },
+    });
+    assert.equal(created.status, 201);
+    assert.equal(sentEmails.length, 2);
+    assert.match(sentEmails[1].html, /https:\/\/seeten\.example\.com\/anmeldung/);
+    assert.doesNotMatch(sentEmails[1].html, /127\.0\.0\.1/);
+
+    const rejected = await request(base, "/api/auth/request-code", {
+      method: "POST",
+      origin: "https://evil.example.com",
+      body: { email: "origin@example.com" },
+    });
+    assert.equal(rejected.status, 403);
+  } finally {
+    await new Promise((resolve) => app.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Streaming-Body-Limit lehnt zu große Anfragen mit 413 ab", async () => {
+  const h = await makeHarness({ sendMail: false });
+  try {
+    // Chunked ohne Content-Length: Limit muss beim Lesen der Chunks greifen, nicht erst am Ende.
+    const http = await import("node:http");
+    const { port } = h;
+    const response = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/api/auth/request-code",
+          method: "POST",
+          headers: { "content-type": "application/json", origin: TEST_ORIGIN, "transfer-encoding": "chunked" },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+        },
+      );
+      req.on("error", reject);
+      req.write("{");
+      // Viele kleine Chunks, die zusammen die 64-KiB-Grenze überschreiten.
+      for (let i = 0; i < 70; i += 1) req.write("x".repeat(1024));
+      req.end("}");
+    });
+    assert.equal(response.status, 413);
+    assert.match(response.body, /zu groß/);
+    const small = await request(h.base, "/api/auth/request-code", {
+      method: "POST",
+      body: { email: "small@example.com" },
+    });
+    assert.equal(small.status, 503); // kein Mailprovider, aber Request wurde normal verarbeitet
+  } finally {
+    await h.close();
+  }
+});
+
+test("Admin-Content: Roh-HTML-Länge > 16000 wird mit 413 abgelehnt, bevor gekürzt wird", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+    const raw = "<p>" + "a".repeat(9000) + "</p><script>" + "b".repeat(9000) + "</script>";
+    const response = await request(h.base, "/admin/api/content", {
+      method: "PUT",
+      headers: owner,
+      body: { content: { landing_hero: raw } },
+    });
+    assert.equal(response.status, 413);
+    const underLimit = await request(h.base, "/admin/api/content", {
+      method: "PUT",
+      headers: owner,
+      body: { content: { landing_hero: "<p>" + "a".repeat(100) + "</p>" } },
+    });
+    assert.equal(underLimit.status, 200);
+  } finally {
+    await h.close();
   }
 });

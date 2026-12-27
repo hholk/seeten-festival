@@ -1,4 +1,6 @@
-import { sanitizeRichText } from "./html-sanitizer.mjs";
+import { escapeHtml, sanitizeRichText } from "./html-sanitizer.mjs";
+
+const MAIL_FETCH_TIMEOUT_MS = 8000;
 
 export function getMailProvider(env = {}) {
   if (typeof env.sendMail === "function") return "custom";
@@ -7,14 +9,6 @@ export function getMailProvider(env = {}) {
   if (env.BREVO_API_KEY) return "brevo";
   if (env.EMAIL && typeof env.EMAIL.send === "function") return "cloudflare";
   return "none";
-}
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates = "", location = "", appOrigin = "" }) {
@@ -98,25 +92,30 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
   }
 
   if (provider === "resend") {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${env.RESEND_API_KEY}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        from,
-        to: [to],
-        subject: message.subject,
-        text: message.text,
-        html: message.html,
-      }),
-    });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      return { ok: false, provider, error: `Resend HTTP ${response.status}: ${detail.slice(0, 160)}` };
+    try {
+      const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${env.RESEND_API_KEY}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          from,
+          to: [to],
+          subject: message.subject,
+          text: message.text,
+          html: message.html,
+        }),
+        signal: AbortSignal.timeout(MAIL_FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        return { ok: false, provider, error: `Resend HTTP ${response.status}: ${detail.slice(0, 160)}` };
+      }
+      return { ok: true, provider };
+    } catch (error) {
+      return { ok: false, provider, error: error?.message || "Resend request failed" };
     }
-    return { ok: true, provider };
   }
 
   if (provider === "brevo") {
@@ -124,25 +123,30 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
     const sender = senderMatch
       ? { name: senderMatch[1].trim() || "Seeten-Festival", email: senderMatch[2].trim() }
       : { name: "Seeten-Festival", email: from.trim() };
-    const response = await fetch("https://api.brevo.com/v3/smtp/email", {
-      method: "POST",
-      headers: {
-        "api-key": env.BREVO_API_KEY,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        sender,
-        to: [{ email: to }],
-        subject: message.subject,
-        textContent: message.text,
-        htmlContent: message.html,
-      }),
-    });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      return { ok: false, provider, error: `Brevo HTTP ${response.status}: ${detail.slice(0, 160)}` };
+    try {
+      const response = await fetch("https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: {
+          "api-key": env.BREVO_API_KEY,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          sender,
+          to: [{ email: to }],
+          subject: message.subject,
+          textContent: message.text,
+          htmlContent: message.html,
+        }),
+        signal: AbortSignal.timeout(MAIL_FETCH_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        return { ok: false, provider, error: `Brevo HTTP ${response.status}: ${detail.slice(0, 160)}` };
+      }
+      return { ok: true, provider };
+    } catch (error) {
+      return { ok: false, provider, error: error?.message || "Brevo request failed" };
     }
-    return { ok: true, provider };
   }
 
   if (provider === "cloudflare") {
@@ -313,7 +317,10 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
 
   try {
     // 1. Discover JMAP session + primary submission account
-    const sessionRes = await fetch(`${baseUrl}/jmap/session`, { headers: { authorization: auth, accept: "application/json" } });
+    const sessionRes = await fetch(`${baseUrl}/jmap/session`, {
+      headers: { authorization: auth, accept: "application/json" },
+      signal: AbortSignal.timeout(MAIL_FETCH_TIMEOUT_MS),
+    });
     if (!sessionRes.ok) {
       return { ok: false, provider: "stalwart", error: `Stalwart session HTTP ${sessionRes.status}` };
     }
@@ -327,6 +334,7 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
     const metaRes = await fetch(`${baseUrl}/jmap/`, {
       method: "POST",
       headers,
+      signal: AbortSignal.timeout(MAIL_FETCH_TIMEOUT_MS),
       body: JSON.stringify({
         using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"],
         methodCalls: [
@@ -352,6 +360,7 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
     const submitRes = await fetch(`${baseUrl}/jmap/`, {
       method: "POST",
       headers,
+      signal: AbortSignal.timeout(MAIL_FETCH_TIMEOUT_MS),
       body: JSON.stringify({
         using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail", "urn:ietf:params:jmap:submission"],
         methodCalls: [

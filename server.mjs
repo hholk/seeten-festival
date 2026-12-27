@@ -2,7 +2,7 @@ import http from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleApiRequest, securityHeaders } from "./src/app.mjs";
+import { handleApiRequest, MAX_BODY_BYTES, securityHeaders } from "./src/app.mjs";
 import { CfAccessVerifier } from "./src/cf-access-web.mjs";
 import { openSqliteD1 } from "./src/sqlite-d1.mjs";
 import { isStrongEnoughSecret } from "./src/web-security.mjs";
@@ -41,6 +41,60 @@ function resolveRequestPath(urlPath, root = ROOT) {
   return absolute;
 }
 
+class RequestBodyTooLargeError extends Error {
+  constructor(limit) {
+    super(`Request body exceeds ${limit} bytes`);
+    this.name = "RequestBodyTooLargeError";
+    this.limit = limit;
+  }
+}
+
+function readRequestBody(request, maxBytes = MAX_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const declaredLength = Number(request.headers["content-length"]);
+    if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+      // Drain without buffering so the connection stays usable for the 413 response.
+      request.resume();
+      reject(new RequestBodyTooLargeError(maxBytes));
+      return;
+    }
+    if (request.readableEnded) {
+      resolve(Buffer.alloc(0));
+      return;
+    }
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+      request.off("aborted", onAborted);
+      fn(value);
+    };
+    const onData = (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        chunks.length = 0;
+        // Stop buffering; discard remaining chunks while the 413 response is written.
+        request.resume();
+        finish(reject, new RequestBodyTooLargeError(maxBytes));
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => finish(resolve, Buffer.concat(chunks, total));
+    const onError = (error) => finish(reject, error);
+    const onAborted = () => finish(reject, new Error("Request aborted"));
+    request.on("data", onData);
+    request.on("end", onEnd);
+    request.on("error", onError);
+    request.on("aborted", onAborted);
+  });
+}
+
 async function nodeToWebRequest(request, fallbackOrigin) {
   const host = request.headers.host || new URL(fallbackOrigin).host;
   const protocol = new URL(fallbackOrigin).protocol;
@@ -58,9 +112,8 @@ async function nodeToWebRequest(request, fallbackOrigin) {
   if (["GET", "HEAD"].includes(method)) {
     return new Request(url, { method, headers });
   }
-  const chunks = [];
-  for await (const chunk of request) chunks.push(chunk);
-  return new Request(url, { method, headers, body: Buffer.concat(chunks) });
+  const body = await readRequestBody(request);
+  return new Request(url, { method, headers, body });
 }
 
 async function sendWebResponse(nodeResponse, webResponse, isHead = false) {
@@ -163,6 +216,21 @@ export function createApp({
         response.end("Not Found");
       }
     } catch (error) {
+      if (error instanceof RequestBodyTooLargeError) {
+        if (!response.headersSent) {
+          response.writeHead(
+            413,
+            securityHeaders({
+              "Content-Type": "application/json; charset=utf-8",
+              "Cache-Control": "no-store",
+            }),
+          );
+          response.end(JSON.stringify({ error: "Anfrage zu groß." }));
+        } else {
+          response.end();
+        }
+        return;
+      }
       console.error("request failed", error?.message || error);
       if (!response.headersSent) {
         response.writeHead(500, securityHeaders({ "Content-Type": "application/json; charset=utf-8" }));

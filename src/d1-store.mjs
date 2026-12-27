@@ -222,6 +222,8 @@ export async function createLoginCode(db, { email, codeHash, expiresAt }, nowMs 
   const id = crypto.randomUUID();
   // Clean up expired codes for this email
   await db.prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)").bind(normalized, now).run();
+  // Only the most recently requested code stays active.
+  await db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized).run();
   await db
     .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
     .bind(id, normalized, codeHash, expiresAt, now)
@@ -242,7 +244,11 @@ export async function findActiveLoginCodes(db, email, nowMs = Date.now()) {
 }
 
 export async function consumeLoginCode(db, id, nowMs = Date.now()) {
-  await db.prepare("UPDATE login_codes SET consumed_at = ? WHERE id = ?").bind(nowIso(nowMs), id).run();
+  const result = await db
+    .prepare("UPDATE login_codes SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL")
+    .bind(nowIso(nowMs), id)
+    .run();
+  return Boolean(result?.meta?.changes === 1);
 }
 
 export async function getRegistrationByInvitation(db, invitationId) {
@@ -278,7 +284,7 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
       sanitizeText(patch.departure, 40),
       guestsCount,
       sanitizeText(patch.notes, 500),
-      patch.privacyAccepted ? now : null,
+      patch.privacyAccepted === true ? now : null,
       now,
       invitationId,
     )
@@ -310,8 +316,14 @@ export async function findSession(db, tokenHash, nowMs = Date.now()) {
   return row || null;
 }
 
+export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
+
 export async function touchSession(db, tokenHash, nowMs = Date.now()) {
-  await db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").bind(nowIso(nowMs), tokenHash).run();
+  const cutoff = nowIso(nowMs - SESSION_TOUCH_INTERVAL_MS);
+  await db
+    .prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND last_seen_at <= ?")
+    .bind(nowIso(nowMs), tokenHash, cutoff)
+    .run();
 }
 
 export async function deleteSession(db, tokenHash) {
@@ -357,115 +369,6 @@ export async function listAudit(db, limit = 50) {
     .bind(limit)
     .all();
   return results || [];
-}
-
-// ---------------------------------------------------------------------------
-// Admin sessions (Google OAuth) + OAuth states
-// ---------------------------------------------------------------------------
-
-export async function createAdminSession(
-  db,
-  { tokenHash, adminId, email, authMethod = "google", expiresAt },
-  nowMs = Date.now(),
-) {
-  const now = nowIso(nowMs);
-  await db
-    .prepare(
-      `INSERT INTO admin_sessions (token_hash, admin_id, email, auth_method, expires_at, created_at, last_seen_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(tokenHash, adminId, normalizeEmail(email), authMethod, expiresAt, now, now)
-    .run();
-}
-
-export async function findAdminSession(db, tokenHash, nowMs = Date.now()) {
-  const now = nowIso(nowMs);
-  const row = await db
-    .prepare(
-      `SELECT s.token_hash, s.admin_id, s.email, s.auth_method, s.expires_at, s.last_seen_at,
-              a.role, a.active
-       FROM admin_sessions s JOIN admins a ON a.id = s.admin_id
-       WHERE s.token_hash = ? AND s.expires_at > ? AND a.active = 1`,
-    )
-    .bind(tokenHash, now)
-    .first();
-  return row || null;
-}
-
-export async function touchAdminSession(db, tokenHash, nowMs = Date.now()) {
-  await db.prepare("UPDATE admin_sessions SET last_seen_at = ? WHERE token_hash = ?").bind(nowIso(nowMs), tokenHash).run();
-}
-
-export async function deleteAdminSession(db, tokenHash) {
-  await db.prepare("DELETE FROM admin_sessions WHERE token_hash = ?").bind(tokenHash).run();
-}
-
-export async function deleteAdminSessionsForAdmin(db, adminId) {
-  await db.prepare("DELETE FROM admin_sessions WHERE admin_id = ?").bind(adminId).run();
-}
-
-export async function createOAuthState(
-  db,
-  { stateHash, csrfHash, nonce, codeVerifier, redirectUri, expiresAt },
-  nowMs = Date.now(),
-) {
-  const now = nowIso(nowMs);
-  // Opportunistic cleanup of expired states.
-  await db.prepare("DELETE FROM oauth_states WHERE expires_at <= ?").bind(now).run();
-  await db
-    .prepare(
-      `INSERT INTO oauth_states (state_hash, csrf_hash, nonce, code_verifier, redirect_uri, created_at, expires_at, consumed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
-    )
-    .bind(stateHash, csrfHash, nonce, codeVerifier, redirectUri, now, expiresAt)
-    .run();
-}
-
-export async function consumeOAuthState(db, stateHash, nowMs = Date.now()) {
-  const now = nowIso(nowMs);
-  const row = await db
-    .prepare(
-      "SELECT state_hash, csrf_hash, nonce, code_verifier, redirect_uri, expires_at, consumed_at FROM oauth_states WHERE state_hash = ?",
-    )
-    .bind(stateHash)
-    .first();
-  if (!row || row.consumed_at || new Date(row.expires_at).getTime() <= nowMs) return null;
-  const result = await db
-    .prepare("UPDATE oauth_states SET consumed_at = ? WHERE state_hash = ? AND consumed_at IS NULL")
-    .bind(now, stateHash)
-    .run();
-  if (!result?.meta || Number(result.meta.changes || 0) !== 1) return null;
-  return row;
-}
-
-export async function createAdminInviteToken(
-  db,
-  { tokenHash, email, expiresAt, createdBy },
-  nowMs = Date.now(),
-) {
-  const now = nowIso(nowMs);
-  await db
-    .prepare(
-      `INSERT INTO admin_invite_tokens (token_hash, email, expires_at, consumed_at, created_by, created_at)
-       VALUES (?, ?, ?, NULL, ?, ?)`,
-    )
-    .bind(tokenHash, normalizeEmail(email), expiresAt, normalizeEmail(createdBy), now)
-    .run();
-}
-
-export async function consumeAdminInviteToken(db, tokenHash, nowMs = Date.now()) {
-  const now = nowIso(nowMs);
-  const row = await db
-    .prepare("SELECT token_hash, email, expires_at, consumed_at FROM admin_invite_tokens WHERE token_hash = ?")
-    .bind(tokenHash)
-    .first();
-  if (!row || row.consumed_at || new Date(row.expires_at).getTime() <= nowMs) return null;
-  const result = await db
-    .prepare("UPDATE admin_invite_tokens SET consumed_at = ? WHERE token_hash = ? AND consumed_at IS NULL")
-    .bind(now, tokenHash)
-    .run();
-  if (!result?.meta || Number(result.meta.changes || 0) !== 1) return null;
-  return row;
 }
 
 // ---------------------------------------------------------------------------
@@ -618,8 +521,14 @@ function normalizeTodoInput(patch, current = {}) {
   const rawDue = patch.due_date ?? patch.dueDate ?? current.due_date;
   if (rawDue) {
     const text = String(rawDue).trim();
-    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) dueDate = text;
-    else return { ok: false, error: "Fälligkeitsdatum muss JJJJ-MM-TT sein." };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) {
+      return { ok: false, error: "Fälligkeitsdatum muss JJJJ-MM-TT sein." };
+    }
+    const parsed = new Date(`${text}T00:00:00.000Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) {
+      return { ok: false, error: "Fälligkeitsdatum ist kein gültiges Datum." };
+    }
+    dueDate = text;
   }
   return {
     ok: true,
