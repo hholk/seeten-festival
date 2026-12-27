@@ -1,0 +1,9 @@
+.DS_Store
+.runtime/
+.local/
+node_modules/
+dist/
+coverage/
+*.log
+.env
+.env.local

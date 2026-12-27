@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Seeten-Festival">
+  <rect width="64" height="64" rx="16" fill="#0b3b3c"/>
+  <circle cx="44" cy="20" r="7" fill="#f4b35b"/>
+  <path d="M10 35c8-8 14-8 22 0s14 8 22 0" fill="none" stroke="#f6f1df" stroke-width="5" stroke-linecap="round"/>
+  <path d="M10 47c8-8 14-8 22 0s14 8 22 0" fill="none" stroke="#7fc7ba" stroke-width="5" stroke-linecap="round"/>
+</svg>

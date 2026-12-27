@@ -1,0 +1,16 @@
+{
+  "name": "seeten-festival",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Eine ruhige, sofort startbare Festival-Webseite mit editierbarem Programm.",
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check public/app.js && node --check public/program.js && npm test",
+    "test": "node --test test/app.test.mjs test/server.test.mjs",
+    "test:e2e": "node --test test/e2e.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
