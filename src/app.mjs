@@ -403,13 +403,13 @@ export async function handleApiRequest(request, env, options = {}) {
     if (invitation?.revoked_at) {
       return jsonResponse(200, {
         ok: true,
-        message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt.",
+        message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt. Schau auch im Spam-Ordner nach.",
       });
     }
     if (event.invitationOnly && !invitation) {
       return jsonResponse(200, {
         ok: true,
-        message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt.",
+        message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt. Schau auch im Spam-Ordner nach.",
       });
     }
 
@@ -434,7 +434,7 @@ export async function handleApiRequest(request, env, options = {}) {
     await logAudit(db, email, "otp_sent", sent.provider, nowMs);
     return jsonResponse(200, {
       ok: true,
-      message: "Wir haben dir einen 6-stelligen Anmeldecode an deine E-Mail-Adresse geschickt. Er ist 15 Minuten gültig.",
+      message: "Wir haben dir einen 6-stelligen Anmeldecode an deine E-Mail-Adresse geschickt. Er ist 15 Minuten gültig. Schau auch im Spam-Ordner nach.",
     });
   }
 
@@ -927,7 +927,7 @@ export async function handleApiRequest(request, env, options = {}) {
       let emailSent = false;
       if (parsed.body.sendEmail && getMailProvider(env) !== "none") {
         const event = await getEvent(db);
-        const sent = await sendLoginCodeEmail(env, { to: email, code: formatted, event, appOrigin });
+        const sent = await sendLoginCodeEmail(env, { to: email, code: formatted, event, appOrigin, kind: "invite" });
         emailSent = sent.ok;
       }
       await logAudit(db, actor, "invitation_created", invitation.id, nowMs);

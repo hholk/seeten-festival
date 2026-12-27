@@ -137,13 +137,36 @@ async function applyPublicContent() {
   }
 }
 
+function takeMagicLink() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  const email = params.get("email");
+  const code = params.get("code");
+  if (!email || !code) return null;
+  window.history.replaceState(null, "", window.location.pathname);
+  return { email, code };
+}
+
+// One click confirms the login, so mail scanners cannot use up the code and
+// nobody is signed in to a foreign address without seeing it.
+function showMagicLink({ email, code }) {
+  show("login");
+  loginForm.elements.email.value = email;
+  loginForm.elements.code.value = code;
+  requestCodeForm.hidden = true;
+  loginForm.hidden = false;
+  loginSubmit.focus();
+}
+
 async function checkSession() {
+  const magicLink = takeMagicLink();
   try {
     const data = await api("/api/me");
-    if (data.authenticated) renderMember(data);
+    if (data.authenticated && (!magicLink || magicLink.email === data.email)) renderMember(data);
+    else if (magicLink) showMagicLink(magicLink);
     else show("login");
   } catch (error) {
-    if (error.status === 401) show("login");
+    if (error.status === 401 && magicLink) showMagicLink(magicLink);
+    else if (error.status === 401) show("login");
     else {
       show("login");
       requestCodeMessage.textContent = "Der Gästebereich ist gerade nicht erreichbar. Bitte später erneut versuchen.";
@@ -213,9 +236,11 @@ loginForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({ email, code }),
     });
     loginForm.reset();
+    requestCodeForm.hidden = false;
     const data = await api("/api/me");
     renderMember(data);
   } catch (error) {
+    requestCodeForm.hidden = false;
     loginError.textContent = error.message;
     loginError.hidden = false;
   } finally {

@@ -1,9 +1,11 @@
 import { escapeHtml, sanitizeRichText } from "./html-sanitizer.mjs";
+import { sendViaGmailSmtp } from "./gmail-smtp.mjs";
 
 const MAIL_FETCH_TIMEOUT_MS = 8000;
 
 export function getMailProvider(env = {}) {
   if (typeof env.sendMail === "function") return "custom";
+  if (env.GMAIL_USER && env.GMAIL_APP_PASSWORD) return "gmail";
   if (env.STALWART_URL && env.STALWART_USER && env.STALWART_PASSWORD) return "stalwart";
   if (env.RESEND_API_KEY) return "resend";
   if (env.BREVO_API_KEY) return "brevo";
@@ -11,12 +13,19 @@ export function getMailProvider(env = {}) {
   return "none";
 }
 
-export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates = "", location = "", appOrigin = "" }) {
+export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates = "", location = "", appOrigin = "", email = "", kind = "otp" }) {
   const safeName = escapeHtml(eventName);
   const safeCode = escapeHtml(code);
   const safeDates = escapeHtml(dates || "Donnerstag, 29. Juli – Sonntag, 1. August 2027");
   const safeLocation = escapeHtml(location || "Remseder Straße 21, 49196 Bad Laer");
   const loginUrl = appOrigin ? `${appOrigin.replace(/\/+$/, "")}/anmeldung` : "https://seeten-festival.hholk.de/anmeldung";
+
+  // Magic link: the data sits in the URL fragment, which browsers never send to the server.
+  const magicLink = email ? `${loginUrl}#${new URLSearchParams({ email, code })}` : loginUrl;
+  const validity =
+    kind === "invite"
+      ? "Das ist dein persönlicher Einladungscode. Bewahre diese E-Mail auf und leite sie nicht weiter."
+      : "Code und Link sind 15 Minuten gültig und können einmalig verwendet werden.";
 
   const subject = `Dein Anmeldecode für das ${eventName}: ${code}`;
   const text = [
@@ -26,8 +35,10 @@ export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates
     ``,
     `    ${code}`,
     ``,
-    `Der Code ist 15 Minuten gültig und kann einmalig verwendet werden.`,
-    `Gib ihn direkt unter ${loginUrl} ein.`,
+    `Direkt anmelden: ${magicLink}`,
+    ``,
+    `Oder gib den Code unter ${loginUrl} ein.`,
+    validity,
     ``,
     `Termin: ${dates || "Donnerstag, 29. Juli – Sonntag, 1. August 2027"}`,
     `Ort: ${location || "Remseder Straße 21, 49196 Bad Laer"}`,
@@ -47,9 +58,10 @@ export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates
       <div style="margin:18px 0;padding:18px;border:2px dashed #0a286f;border-radius:12px;background:#fff8ea;text-align:center;">
         <span style="font-family:ui-monospace,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:0.18em;color:#0a286f;">${safeCode}</span>
       </div>
-      <p style="margin:0 0 16px;color:#3c4f7a;font-size:13px;">
-        Gültig für 15 Minuten · <a href="${escapeHtml(loginUrl)}" style="color:#103a9e;font-weight:700;">Zur Anmeldung</a>
+      <p style="margin:0 0 16px;text-align:center;">
+        <a href="${escapeHtml(magicLink)}" style="display:inline-block;background:#0a286f;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px;padding:14px 26px;">Direkt anmelden</a>
       </p>
+      <p style="margin:0 0 16px;color:#3c4f7a;font-size:13px;">${escapeHtml(validity)}</p>
       <hr style="border:0;border-top:1px solid rgba(10,40,111,0.14);margin:18px 0;" />
       <p style="margin:0;color:#3c4f7a;font-size:13px;line-height:1.5;">
         <strong>Termin:</strong> ${safeDates}<br />
@@ -62,7 +74,7 @@ export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates
   return { subject, text, html };
 }
 
-export async function sendLoginCodeEmail(env, { to, code, event, appOrigin }) {
+export async function sendLoginCodeEmail(env, { to, code, event, appOrigin, kind = "otp" }) {
   const provider = getMailProvider(env);
   const from = env.MAIL_FROM || "Seeten-Festival <einladung@hholk.de>";
   const message = buildLoginCodeEmail({
@@ -71,6 +83,8 @@ export async function sendLoginCodeEmail(env, { to, code, event, appOrigin }) {
     dates: event?.dates || "",
     location: event?.location || "",
     appOrigin,
+    email: to,
+    kind,
   });
 
   return sendMailMessage(env, provider, { to, from, code, message });
@@ -85,6 +99,10 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
     } catch (error) {
       return { ok: false, provider, error: error?.message || "Custom mail send failed" };
     }
+  }
+
+  if (provider === "gmail") {
+    return sendViaGmailSmtp(env, { to, ...message });
   }
 
   if (provider === "stalwart") {
@@ -264,7 +282,8 @@ export async function sendNewsletterEmail(
       error: "Kein E-Mail-Anbieter konfiguriert.",
     };
   }
-  const size = Math.max(1, Math.min(25, Number.parseInt(batchSize, 10) || 10));
+  // Workers cap simultaneous sockets; keep Gmail SMTP batches small.
+  const size = provider === "gmail" ? 3 : Math.max(1, Math.min(25, Number.parseInt(batchSize, 10) || 10));
   let sent = 0;
   const failures = [];
   for (let offset = 0; offset < normalizedRecipients.length; offset += size) {

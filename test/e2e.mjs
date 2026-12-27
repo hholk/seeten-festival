@@ -154,6 +154,20 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await page.locator("#logout-button").click();
     await page.waitForSelector("#login-view:not([hidden])");
 
+    // Magic link from the mail: prefilled form, one click, fragment removed.
+    await page.locator('#request-code-form input[name="email"]').fill("gast@example.com");
+    await page.locator("#request-code-submit").click();
+    await page.waitForSelector("#login-form:not([hidden])");
+    const magicLink = sentEmails.at(-1).text.match(/Direkt anmelden: (\S+)/)[1];
+    await page.goto("about:blank");
+    await page.goto(`${base}/anmeldung${new URL(magicLink).hash}`);
+    await page.waitForSelector("#login-form:not([hidden])");
+    assert.equal(new URL(page.url()).hash, "");
+    await page.locator("#login-submit").click();
+    await page.waitForSelector("#member-view:not([hidden])");
+    await page.locator("#logout-button").click();
+    await page.waitForSelector("#login-view:not([hidden])");
+
     // Admin overview check with sleeping & food breakdown
     const ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     await ownerContext.setExtraHTTPHeaders({ "cf-access-jwt-assertion": adminToken({ pair }) });
