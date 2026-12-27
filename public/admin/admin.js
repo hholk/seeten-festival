@@ -542,8 +542,6 @@ function renderAdmins(admins, isOwner) {
   }
   $("#admin-form").hidden = !isOwner;
   $("#admin-from-registration-form").hidden = !isOwner;
-  const inviteForm = $("#admin-invite-link-form");
-  if (inviteForm) inviteForm.hidden = !isOwner;
   $("#team-readonly").hidden = isOwner;
 }
 
@@ -598,10 +596,6 @@ async function refresh() {
       $("#admin-app").hidden = true;
       $("#admin-denied").hidden = false;
       $("#admin-denied-text").textContent = error.message;
-      const retry = $("#google-login-retry");
-      if (retry) retry.hidden = error.status !== 403 || /cloudflare/i.test(error.message);
-      const logout = $("#admin-logout-button");
-      if (logout) logout.hidden = false;
     } else {
       showError(error.message);
     }
@@ -615,14 +609,6 @@ $("#guest-filter-status")?.addEventListener("change", () => renderGuests(state.i
 $("#answers-search")?.addEventListener("input", () => renderAnswers(state.answers));
 $("#answers-filter-status")?.addEventListener("change", () => renderAnswers(state.answers));
 $("#answers-refresh")?.addEventListener("click", () => refresh());
-$("#admin-logout-button")?.addEventListener("click", async () => {
-  try {
-    await api("/admin/api/auth/logout", { method: "POST", body: "{}" });
-  } catch {
-    // Sitzung ist bereits beendet.
-  }
-  window.location.reload();
-});
 document.addEventListener("click", async (event) => {
   const promote = event.target.closest("[data-promote-admin]");
   if (!promote) return;
@@ -1021,70 +1007,7 @@ $("#admin-from-registration-form")?.addEventListener("submit", async (event) => 
   }
 });
 
-$("#admin-invite-link-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  const email = form.elements.email.value.trim();
-  setMessage("#team-message", "");
-  const button = $("button[type='submit']", form);
-  button.disabled = true;
-  try {
-    const result = await api("/admin/api/admins/invite-link", { method: "POST", body: JSON.stringify({ email }) });
-    const link = `${window.location.origin}${result.path}`;
-    $("#admin-invite-link-value").textContent = link;
-    $("#admin-invite-link-meta").textContent = `Für ${result.email} · einmalig gültig bis ${fmtDate(result.expiresAt)}`;
-    $("#admin-invite-link-box").hidden = false;
-    form.reset();
-  } catch (error) {
-    setMessage("#team-message", error.message, "error");
-  } finally {
-    button.disabled = false;
-  }
-});
-
-async function handleAuthParams() {
-  const params = new URLSearchParams(window.location.search);
-  const authError = params.get("authError");
-  if (authError) {
-    const denied = $("#admin-denied");
-    $("#admin-loading").hidden = true;
-    denied.hidden = false;
-    $("#admin-denied-text").textContent = `Google-Anmeldung fehlgeschlagen (${authError}). Bitte erneut versuchen oder Cloudflare Access nutzen.`;
-    const retry = $("#google-login-retry");
-    if (retry) retry.hidden = false;
-  }
-  const invite = params.get("invite");
-  if (invite) {
-    try {
-      await api("/admin/api/auth/invite", { method: "POST", body: JSON.stringify({ token: invite }) });
-      window.history.replaceState({}, "", "/admin");
-    } catch (error) {
-      const denied = $("#admin-denied");
-      $("#admin-loading").hidden = true;
-      denied.hidden = false;
-      $("#admin-denied-text").textContent = error.message;
-    }
-  }
-}
-
-$("#google-login-retry")?.addEventListener("click", () => {
-  window.location.assign("/admin/api/auth/google/start");
-});
-
-$("#admin-invite-login-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
-  try {
-    const url = new URL(form.elements.url.value.trim(), window.location.origin);
-    const token = url.searchParams.get("invite");
-    if (!token) throw new Error("Der Link enthält keinen Einladungscode.");
-    await api("/admin/api/auth/invite", { method: "POST", body: JSON.stringify({ token }) });
-    window.history.replaceState({}, "", "/admin");
-    window.location.reload();
-  } catch (error) {
-    $("#admin-denied-text").textContent = error.message;
-  }
-});
+$("#admin-access-retry")?.addEventListener("click", () => window.location.reload());
 
 function guardRichEditors() {
   $$(".rte-editor").forEach((editor) => {
@@ -1097,4 +1020,4 @@ function guardRichEditors() {
 guardRichEditors();
 
 buildRichToolbars();
-handleAuthParams().then(refresh);
+refresh();

@@ -20,11 +20,6 @@ export async function makeHarness(options = {}) {
     cfVerifier: options.cfVerifier,
     secureCookies: Boolean(options.secureCookies),
     sendMail: options.sendMail === false ? null : (options.sendMail ?? (async (mail) => { sentEmails.push(mail); })),
-    googleVerifier: options.googleVerifier,
-    fetchImpl: options.fetchImpl,
-    googleOAuthClientId: options.googleOAuthClientId ?? "",
-    googleOAuthClientSecret: options.googleOAuthClientSecret ?? "",
-    googleOAuthRedirectUri: options.googleOAuthRedirectUri ?? "",
     now: options.now,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -109,9 +104,13 @@ export function createVerifier({ now = () => Date.now(), keyPair, kid = "test-ke
   const verifier = {
     configured: () => true,
     async verifyHeaders(headers) {
-      const token = typeof headers?.get === "function"
+      let token = typeof headers?.get === "function"
         ? headers.get("cf-access-jwt-assertion")
         : headers?.["cf-access-jwt-assertion"];
+      if (!token) {
+        const cookie = typeof headers?.get === "function" ? headers.get("cookie") : headers?.cookie;
+        token = /(?:^|;\s*)CF_Authorization=([^;]+)/.exec(String(cookie || ""))?.[1] || null;
+      }
       return verifyToken(token, { now, pair, kid });
     },
     pair,

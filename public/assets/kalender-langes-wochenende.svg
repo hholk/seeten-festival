@@ -1,89 +1,171 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 440" role="img" aria-labelledby="title desc">
   <title id="title">Kalender: Langes Wochenende 29. Juli bis 1. August 2027</title>
-  <desc id="desc">Zwei überlappende Retro-Kalenderblätter markieren das lange Wochenende von Donnerstag, 29. Juli, bis Sonntag, 1. August 2027 beim Seeten-Festival.</desc>
+  <desc id="desc">Zwei Kalenderblätter für Juli 2027 und August 2027 im Montag-bis-Sonntag-Raster mit hervorgehobenem langem Wochenende von Donnerstag, 29. Juli, bis Sonntag, 1. August 2027 beim Seeten-Festival.</desc>
   <defs>
-    <filter id="stickerShadow" x="-25%" y="-25%" width="150%" height="160%">
-      <feDropShadow dx="0" dy="10" stdDeviation="8" flood-color="#071b4e" flood-opacity="0.32" />
+    <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="6" stdDeviation="5" flood-color="#071b4e" flood-opacity="0.24" />
     </filter>
-    <pattern id="cardDots" width="20" height="20" patternUnits="userSpaceOnUse">
-      <circle cx="4" cy="4" r="1.8" fill="#103a9e" opacity="0.2" />
-    </pattern>
   </defs>
 
-  <!-- Hintergrundsticker -->
-  <path d="M72 76C132 26 422 20 488 74c54 44 48 270-14 314-78 54-350 52-410 2C10 346 4 128 72 76Z" fill="#103a9e" opacity="0.16" />
-  <g fill="#ffd24b">
-    <path d="M76 64c0 15-6 22-21 24 15 2 21 9 21 23 2-14 9-21 23-23-14-2-21-9-23-24Z" />
-    <path d="M500 142c0 10-4 15-15 16 11 1 15 6 15 16 1-10 6-15 16-16-10-1-15-6-16-16Z" />
+  <!-- Dezente Hintergrund-Akzente innerhalb der Safe-Area -->
+  <g fill="#ffd24b" opacity="0.9">
+    <path d="M279 26c0 7-3 10-10 11 7 1 10 4 10 11 1-7 4-10 11-11-7-1-10-4-11-11Z" />
   </g>
-  <g fill="#ff4c96">
-    <circle cx="492" cy="334" r="10" />
-    <circle cx="58" cy="332" r="6" />
-  </g>
-  <g fill="#55d7b0">
-    <circle cx="112" cy="394" r="8" />
-    <circle cx="458" cy="58" r="7" />
+  <g fill="#ff4c96" opacity="0.85">
+    <circle cx="280" cy="341" r="5" />
   </g>
 
-  <!-- Hinteres Kalenderblatt (August) -->
-  <g transform="rotate(7 374 220)" filter="url(#stickerShadow)">
-    <rect x="294" y="74" width="206" height="292" rx="22" fill="#ffd24b" stroke="#071b4e" stroke-width="7" />
-    <path d="M294 104c0-17 14-30 30-30h146c17 0 30 13 30 30v42H294Z" fill="#ff4c96" stroke="#071b4e" stroke-width="7" />
-    <rect x="322" y="48" width="18" height="46" rx="9" fill="#0a286f" stroke="#071b4e" stroke-width="5" />
-    <rect x="454" y="48" width="18" height="46" rx="9" fill="#0a286f" stroke="#071b4e" stroke-width="5" />
-    <text x="397" y="133" text-anchor="middle" fill="#071b4e" font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="25" font-weight="900" letter-spacing="1.5">AUGUST 2027</text>
-    <rect x="312" y="164" width="170" height="186" rx="14" fill="#fff6dd" opacity="0.92" />
-    <g fill="#c92268" opacity="0.38">
-      <circle cx="337" cy="198" r="5" /><circle cx="368" cy="198" r="5" /><circle cx="399" cy="198" r="5" /><circle cx="430" cy="198" r="5" /><circle cx="461" cy="198" r="5" />
-      <circle cx="337" cy="232" r="5" /><circle cx="368" cy="232" r="5" /><circle cx="399" cy="232" r="5" /><circle cx="430" cy="232" r="5" /><circle cx="461" cy="232" r="5" />
-      <circle cx="337" cy="266" r="5" /><circle cx="368" cy="266" r="5" /><circle cx="399" cy="266" r="5" /><circle cx="430" cy="266" r="5" /><circle cx="461" cy="266" r="5" />
-      <circle cx="337" cy="300" r="5" /><circle cx="368" cy="300" r="5" /><circle cx="399" cy="300" r="5" /><circle cx="430" cy="300" r="5" /><circle cx="461" cy="300" r="5" />
+  <!-- Linkes Kalenderblatt: JULI 2027 -->
+  <g transform="rotate(-2 148 185)" filter="url(#cardShadow)">
+    <!-- Karte -->
+    <rect x="24" y="42" width="248" height="286" rx="20" fill="#fff6dd" stroke="#071b4e" stroke-width="6" />
+    <!-- Kopfzeile -->
+    <path d="M24 62c0-11 9-20 20-20h208c11 0 20 9 20 20v30H24Z" fill="#ff4c96" stroke="#071b4e" stroke-width="6" />
+    <!-- Spiralringe -->
+    <rect x="64" y="25" width="14" height="30" rx="7" fill="#0a286f" stroke="#071b4e" stroke-width="4" />
+    <rect x="218" y="25" width="14" height="30" rx="7" fill="#0a286f" stroke="#071b4e" stroke-width="4" />
+    <!-- Monatsname -->
+    <text x="148" y="75" text-anchor="middle" fill="#fff6dd" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="900" letter-spacing="1.2">JULI 2027</text>
+
+    <!-- Wochentage Mo–So -->
+    <g fill="#103a9e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="800" text-anchor="middle">
+      <text x="54" y="118">Mo</text>
+      <text x="85" y="118">Di</text>
+      <text x="117" y="118">Mi</text>
+      <text x="148" y="118">Do</text>
+      <text x="179" y="118">Fr</text>
+      <text x="211" y="118">Sa</text>
+      <text x="242" y="118">So</text>
     </g>
-    <g font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="800" text-anchor="middle">
-      <circle cx="461" cy="186" r="17" fill="#55d7b0" stroke="#071b4e" stroke-width="4" />
-      <text x="461" y="192" fill="#071b4e">1</text>
+    <line x1="40" y1="128" x2="256" y2="128" stroke="#0a286f" stroke-width="2" opacity="0.2" />
+
+    <!-- Markierung für Do 29., Fr 30., Sa 31. Juli -->
+    <rect x="131" y="281" width="97" height="32" rx="16" fill="#ffd24b" stroke="#071b4e" stroke-width="3.5" />
+
+    <!-- Tage Juli 2027 (1. Juli = Donnerstag) -->
+    <g fill="#0a286f" opacity="0.72" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" text-anchor="middle">
+      <!-- Woche 1 -->
+      <text x="148" y="156">1</text>
+      <text x="179" y="156">2</text>
+      <text x="211" y="156">3</text>
+      <text x="242" y="156">4</text>
+      <!-- Woche 2 -->
+      <text x="54" y="192">5</text>
+      <text x="85" y="192">6</text>
+      <text x="117" y="192">7</text>
+      <text x="148" y="192">8</text>
+      <text x="179" y="192">9</text>
+      <text x="211" y="192">10</text>
+      <text x="242" y="192">11</text>
+      <!-- Woche 3 -->
+      <text x="54" y="228">12</text>
+      <text x="85" y="228">13</text>
+      <text x="117" y="228">14</text>
+      <text x="148" y="228">15</text>
+      <text x="179" y="228">16</text>
+      <text x="211" y="228">17</text>
+      <text x="242" y="228">18</text>
+      <!-- Woche 4 -->
+      <text x="54" y="264">19</text>
+      <text x="85" y="264">20</text>
+      <text x="117" y="264">21</text>
+      <text x="148" y="264">22</text>
+      <text x="179" y="264">23</text>
+      <text x="211" y="264">24</text>
+      <text x="242" y="264">25</text>
+      <!-- Woche 5 (Mo–Mi) -->
+      <text x="54" y="302">26</text>
+      <text x="85" y="302">27</text>
+      <text x="117" y="302">28</text>
     </g>
-    <path d="M318 339c30-10 62-11 94-3 22 5 42 5 64-1" fill="none" stroke="#0a286f" stroke-width="6" stroke-linecap="round" opacity="0.45" />
+
+    <!-- Hervorgehobene Festival-Tage Juli -->
+    <g fill="#071b4e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="900" text-anchor="middle">
+      <text x="148" y="302">29</text>
+      <text x="179" y="302">30</text>
+      <text x="211" y="302">31</text>
+    </g>
   </g>
 
-  <!-- Vorderes Kalenderblatt (Juli) -->
-  <g transform="rotate(-6 214 236)" filter="url(#stickerShadow)">
-    <rect x="60" y="82" width="268" height="332" rx="24" fill="#fff6dd" stroke="#071b4e" stroke-width="8" />
-    <path d="M60 116c0-19 15-34 34-34h200c19 0 34 15 34 34v42H60Z" fill="#ff4c96" stroke="#071b4e" stroke-width="8" />
-    <rect x="106" y="52" width="20" height="54" rx="10" fill="#0a286f" stroke="#071b4e" stroke-width="6" />
-    <rect x="262" y="52" width="20" height="54" rx="10" fill="#0a286f" stroke="#071b4e" stroke-width="6" />
-    <text x="194" y="143" text-anchor="middle" fill="#071b4e" font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="30" font-weight="900" letter-spacing="1.4">JULI 2027</text>
-    <rect x="84" y="178" width="220" height="212" rx="16" fill="url(#cardDots)" opacity="0.8" />
-    <g fill="#0a286f" opacity="0.34">
-      <circle cx="114" cy="212" r="6" /><circle cx="154" cy="212" r="6" /><circle cx="194" cy="212" r="6" /><circle cx="234" cy="212" r="6" /><circle cx="274" cy="212" r="6" />
-      <circle cx="114" cy="254" r="6" /><circle cx="154" cy="254" r="6" /><circle cx="194" cy="254" r="6" /><circle cx="234" cy="254" r="6" />
-      <circle cx="114" cy="338" r="6" /><circle cx="154" cy="338" r="6" /><circle cx="194" cy="338" r="6" /><circle cx="234" cy="338" r="6" /><circle cx="274" cy="338" r="6" />
+  <!-- Rechtes Kalenderblatt: AUGUST 2027 -->
+  <g transform="rotate(2 412 185)" filter="url(#cardShadow)">
+    <!-- Karte -->
+    <rect x="288" y="42" width="248" height="286" rx="20" fill="#fff6dd" stroke="#071b4e" stroke-width="6" />
+    <!-- Kopfzeile -->
+    <path d="M288 62c0-11 9-20 20-20h208c11 0 20 9 20 20v30H288Z" fill="#ff4c96" stroke="#071b4e" stroke-width="6" />
+    <!-- Spiralringe -->
+    <rect x="328" y="25" width="14" height="30" rx="7" fill="#0a286f" stroke="#071b4e" stroke-width="4" />
+    <rect x="482" y="25" width="14" height="30" rx="7" fill="#0a286f" stroke="#071b4e" stroke-width="4" />
+    <!-- Monatsname -->
+    <text x="412" y="75" text-anchor="middle" fill="#fff6dd" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="900" letter-spacing="1.2">AUGUST 2027</text>
+
+    <!-- Wochentage Mo–So -->
+    <g fill="#103a9e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="11.5" font-weight="800" text-anchor="middle">
+      <text x="318" y="118">Mo</text>
+      <text x="349" y="118">Di</text>
+      <text x="381" y="118">Mi</text>
+      <text x="412" y="118">Do</text>
+      <text x="443" y="118">Fr</text>
+      <text x="475" y="118">Sa</text>
+      <text x="506" y="118">So</text>
     </g>
-    <g font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-weight="900" text-anchor="middle">
-      <g transform="translate(274 258)">
-        <circle r="24" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
-        <path d="M-23 0h46M0-23v46" stroke="#ff4c96" stroke-width="5" opacity="0.85" />
-        <text y="7" fill="#071b4e" font-size="21">29</text>
-      </g>
-      <g transform="translate(114 300)">
-        <circle r="24" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
-        <path d="M-23 0h46M0-23v46" stroke="#ff4c96" stroke-width="5" opacity="0.85" />
-        <text y="7" fill="#071b4e" font-size="23">30</text>
-      </g>
-      <g transform="translate(194 300)">
-        <circle r="24" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
-        <path d="M-23 0h46M0-23v46" stroke="#ff4c96" stroke-width="5" opacity="0.85" />
-        <text y="7" fill="#071b4e" font-size="23">31</text>
-      </g>
+    <line x1="304" y1="128" x2="520" y2="128" stroke="#0a286f" stroke-width="2" opacity="0.2" />
+
+    <!-- Markierung für So 1. August -->
+    <circle cx="506" cy="149" r="15" fill="#ffd24b" stroke="#071b4e" stroke-width="3.5" />
+
+    <!-- Tage August 2027 (1. August = Sonntag) -->
+    <g fill="#0a286f" opacity="0.72" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="700" text-anchor="middle">
+      <!-- Woche 2 -->
+      <text x="318" y="184">2</text>
+      <text x="349" y="184">3</text>
+      <text x="381" y="184">4</text>
+      <text x="412" y="184">5</text>
+      <text x="443" y="184">6</text>
+      <text x="475" y="184">7</text>
+      <text x="506" y="184">8</text>
+      <!-- Woche 3 -->
+      <text x="318" y="214">9</text>
+      <text x="349" y="214">10</text>
+      <text x="381" y="214">11</text>
+      <text x="412" y="214">12</text>
+      <text x="443" y="214">13</text>
+      <text x="475" y="214">14</text>
+      <text x="506" y="214">15</text>
+      <!-- Woche 4 -->
+      <text x="318" y="244">16</text>
+      <text x="349" y="244">17</text>
+      <text x="381" y="244">18</text>
+      <text x="412" y="244">19</text>
+      <text x="443" y="244">20</text>
+      <text x="475" y="244">21</text>
+      <text x="506" y="244">22</text>
+      <!-- Woche 5 -->
+      <text x="318" y="274">23</text>
+      <text x="349" y="274">24</text>
+      <text x="381" y="274">25</text>
+      <text x="412" y="274">26</text>
+      <text x="443" y="274">27</text>
+      <text x="475" y="274">28</text>
+      <text x="506" y="274">29</text>
+      <!-- Woche 6 -->
+      <text x="318" y="304">30</text>
+      <text x="349" y="304">31</text>
     </g>
-    <path d="M88 397h212" stroke="#0a286f" stroke-width="7" stroke-linecap="round" opacity="0.28" />
+
+    <!-- Hervorgehobener Festival-Tag August -->
+    <text x="506" y="154" text-anchor="middle" fill="#071b4e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14.5" font-weight="900">1</text>
   </g>
 
-  <!-- Verbindendes Banner -->
-  <g filter="url(#stickerShadow)">
-    <path d="M74 360h420c12 0 21 9 21 21v18c0 12-9 21-21 21H74c-12 0-21-9-21-21v-18c0-12 9-21 21-21Z" fill="#55d7b0" stroke="#071b4e" stroke-width="7" />
-    <path d="M112 386c0 12-5 18-17 19 12 1 17 7 17 19 1-12 7-18 18-19-11-1-17-7-18-19Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3.5" />
-    <text x="282" y="406" text-anchor="middle" fill="#071b4e" font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="27" font-weight="900" letter-spacing="0.4">LANGES WOCHENENDE</text>
-    <path d="M448 386c0 12-5 18-17 19 12 1 17 7 17 19 1-12 7-18 18-19-11-1-17-7-18-19Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3.5" />
+  <!-- Verbindendes Banner sauber unterhalb der Kalenderblätter -->
+  <g filter="url(#cardShadow)">
+    <rect x="34" y="352" width="492" height="62" rx="20" fill="#55d7b0" stroke="#071b4e" stroke-width="6" />
+    <!-- Linker Stern -->
+    <path d="M72 368c0 9-4 14-14 15 10 1 14 6 14 15 1-9 5-14 14-15-9-1-13-6-14-15Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3" />
+    <!-- Text -->
+    <text x="280" y="379" text-anchor="middle" fill="#071b4e" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="19" font-weight="900" letter-spacing="0.8">LANGES WOCHENENDE</text>
+    <text x="280" y="400" text-anchor="middle" fill="#0a286f" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="800" letter-spacing="0.5">DO 29. JULI – SO 1. AUGUST 2027</text>
+    <!-- Rechter Stern -->
+    <path d="M488 368c0 9-4 14-14 15 10 1 14 6 14 15 1-9 5-14 14-15-9-1-13-6-14-15Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3" />
   </g>
 </svg>

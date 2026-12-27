@@ -30,21 +30,10 @@
         <p class="eyebrow">Zugriff</p>
         <h1>Kein Adminzugang</h1>
         <p id="admin-denied-text">Du bist angemeldet, aber für dieses Konto ist keine Adminrolle eingerichtet.</p>
-        <p class="hint">Melde dich mit deinem freigeschalteten Google-Konto an. Alternativ funktioniert weiterhin der Zugang über Cloudflare Access.</p>
+        <p class="hint">Die Admin-Anmeldung läuft über Cloudflare Access. Bitte melde dich dort mit einem freigeschalteten Konto an.</p>
         <div class="row-actions">
-          <a class="btn btn-pink" id="google-login-button" href="/admin/api/auth/google/start">Mit Google anmelden <span aria-hidden="true">→</span></a>
-          <button type="button" class="btn btn-outline btn-small" id="google-login-retry" hidden>Google-Login erneut versuchen</button>
-          <button type="button" class="btn btn-outline btn-small" id="admin-logout-button" hidden>Admin abmelden</button>
+          <button type="button" class="btn btn-pink btn-small" id="admin-access-retry">Cloudflare Access neu laden</button>
         </div>
-        <form id="admin-invite-login-form" class="section-gap-sm" novalidate>
-          <div class="inline-actions">
-            <label class="field field-grow">
-              <span>Admin-Einmal-Link einlösen</span>
-              <input name="url" type="url" required placeholder="https://…/admin?invite=…" />
-            </label>
-            <button type="submit" class="btn btn-outline btn-small">Link einlösen</button>
-          </div>
-        </form>
         <a class="btn btn-outline" href="/">Zur Startseite</a>
       </div>
       <div id="admin-app" hidden>
@@ -481,22 +470,8 @@
                 <button class="btn btn-yellow" type="submit">Gast zum Admin machen</button>
               </div>
             </form>
-            <form id="admin-invite-link-form" novalidate hidden>
-              <div class="inline-actions">
-                <label class="field field-grow">
-                  <span>Admin ohne Google-Login freischalten (Einmal-Link, 15 Min.)</span>
-                  <input name="email" type="email" required placeholder="admin@beispiel.de" />
-                </label>
-                <button class="btn btn-mint" type="submit">Einmal-Link erzeugen</button>
-              </div>
-            </form>
             <p class="hint" id="team-readonly" hidden>Nur der Owner kann weitere Admins einrichten.</p>
             <p class="alert" id="team-message" role="status" hidden></p>
-            <div class="code-box" id="admin-invite-link-box" hidden>
-              <small>Admin-Einmal-Link</small>
-              <strong id="admin-invite-link-value"></strong>
-              <p class="hint" id="admin-invite-link-meta"></p>
-            </div>
             <div class="table-wrap section-gap">
               <table>
                 <thead><tr><th>E-Mail</th><th>Rolle</th><th>Status</th><th>Eingerichtet</th><th>Aktion</th></tr></thead>
@@ -505,8 +480,7 @@
             </div>
             <div class="panel panel-mint section-gap">
               <h3>Wichtig für Cloudflare Access</h3>
-              <p>Die Cloudflare-Access-Anwendung „Seeten Festival Admin“ akzeptiert E-Mail-Einmalcodes. Die eigentliche Adminrolle wird erst in der App geprüft. Entziehst du eine Rolle hier, verliert die Person sofort den Zugriff auf alle Admin-Daten.</p>
-              <p>Zusätzlich kann sich jeder aktive Admin über „Mit Google anmelden“ per Google-Konto anmelden. Der Zugang wird nur gewährt, wenn die E-Mail-Adresse hier als aktive Adminrolle hinterlegt ist.</p>
+              <p>Die Admin-Anmeldung läuft ausschließlich über Cloudflare Access. Dort können alle freigegebenen Login-Methoden (z. B. Google, E-Mail-Einmalcode) genutzt werden. Die eigentliche Adminrolle wird erst in der App geprüft. Entziehst du eine Rolle hier, verliert die Person sofort den Zugriff auf alle Admin-Daten.</p>
             </div>
           </div>
         </section>

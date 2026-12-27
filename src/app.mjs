@@ -1,25 +1,14 @@
 import { CfAccessVerifier } from "./cf-access-web.mjs";
-import {
-  GoogleOidcVerifier,
-  createGoogleOAuthStart,
-  handleGoogleOAuthCallback,
-  handleGoogleOAuthLogout,
-} from "./google-oidc.mjs";
 import { sanitizeRichText } from "./html-sanitizer.mjs";
 import { validatePhotoAlbumUrl } from "./photo-album.mjs";
 import {
   addAdmin,
-  consumeOAuthState,
   consumeLoginCode,
-  createAdminInviteToken,
-  createAdminSession,
-  createOAuthState,
   createInvitation,
   createLoginCode,
   createSession,
   createTodo,
   deactivateAdmin,
-  deleteAdminSession,
   deleteAdminSessionsForAdmin,
   deleteInvitation,
   deleteSession,
@@ -27,7 +16,6 @@ import {
   ensureOwner,
   findActiveLoginCodes,
   findAdminByEmail,
-  findAdminSession,
   findInvitationByEmail,
   findInvitationById,
   findSession,
@@ -54,10 +42,8 @@ import {
   saveEvent,
   saveRegistration,
   setSetting,
-  touchAdminSession,
   touchInvitationLogin,
   touchSession,
-  consumeAdminInviteToken,
   updateTodo,
   updateInvitationMeta,
 } from "./d1-store.mjs";
@@ -87,7 +73,6 @@ import {
 const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_DAYS = 7;
 const OTP_MINUTES = 15;
-const ADMIN_SESSION_HOURS = 8;
 const DUMMY_PACKED_CODE = `pbkdf2:${"00".repeat(16)}:${"00".repeat(32)}`;
 
 export const CONTENT_DEFAULTS = {
@@ -282,7 +267,6 @@ export async function handleApiRequest(request, env, options = {}) {
   const trustProxy = env.TRUST_PROXY !== undefined ? String(env.TRUST_PROXY) === "true" : true;
   const cookieName = secureCookies ? "__Host-seeten_session" : "seeten_session";
   // Path-scoped to /admin, so no __Host- prefix (which requires Path=/).
-  const adminCookieName = "seeten_admin";
   const adminEmail = normalizeEmail(env.ADMIN_EMAIL || "");
   const verifier =
     options.cfVerifier ??
@@ -291,26 +275,7 @@ export async function handleApiRequest(request, env, options = {}) {
       audience: env.CF_ACCESS_AUD || "",
       now,
     });
-  const googleVerifier =
-    options.googleVerifier ??
-    new GoogleOidcVerifier({
-      clientId: env.GOOGLE_OAUTH_CLIENT_ID || "",
-      fetchImpl: options.fetch ?? env.GOOGLE_FETCH ?? globalThis.fetch,
-      now,
-    });
-
   if (adminEmail) await ensureOwner(db, adminEmail, nowMs);
-
-  async function authenticateAdminSession() {
-    const cookies = parseCookies(request.headers.get("cookie"));
-    const token = cookies[adminCookieName];
-    if (!token) return null;
-    const tokenHash = await hashSessionToken(token, sessionSecret);
-    const session = await findAdminSession(db, tokenHash, nowMs);
-    if (!session) return null;
-    await touchAdminSession(db, tokenHash, nowMs);
-    return session;
-  }
 
   async function authenticateGuest() {
     const cookies = parseCookies(request.headers.get("cookie"));
@@ -325,16 +290,7 @@ export async function handleApiRequest(request, env, options = {}) {
   }
 
   async function authenticateAdmin() {
-    // 1) Google-OAuth-Admin-Session (eigenes HttpOnly-Cookie, serverseitig gehasht in D1)
-    const oauthSession = await authenticateAdminSession();
-    if (oauthSession) {
-      return {
-        ok: true,
-        admin: { id: oauthSession.admin_id, email: oauthSession.email, role: oauthSession.role },
-        authMethod: "google",
-      };
-    }
-    // 2) Cloudflare Access (bestehender Pfad)
+    // Admin-Login ausschließlich über Cloudflare Access (Header oder CF_Authorization-Cookie).
     if (!verifier.configured()) {
       return { ok: false, status: 503, error: "Admin-Anmeldung ist noch nicht konfiguriert." };
     }
@@ -378,105 +334,6 @@ export async function handleApiRequest(request, env, options = {}) {
       content: publicContent(rows),
       photoAlbum: publicPhotoAlbum(albumSetting),
     });
-  }
-
-  // -------------------------------------------------------------------------
-  // Admin auth: Google OIDC Authorization-Code-Flow + PKCE S256 (zusätzlich zu CF Access)
-  // -------------------------------------------------------------------------
-  if (method === "GET" && pathname === "/admin/api/auth/google/start") {
-    return createGoogleOAuthStart({
-      db,
-      env,
-      request,
-      url,
-      now,
-      nowMs,
-      allowedOrigins,
-      secureCookies,
-      clientIpValue: clientIp(request, trustProxy),
-      store: { rateLimitHit, createOAuthState, logAudit },
-      hashSessionToken,
-      serializeCookie,
-    });
-  }
-
-  if (method === "GET" && pathname === "/admin/api/auth/google/callback") {
-    return handleGoogleOAuthCallback({
-      db,
-      env,
-      request,
-      url,
-      now,
-      nowMs,
-      allowedOrigins,
-      secureCookies,
-      store: {
-        consumeOAuthState,
-        ensureOwner,
-        findAdminByEmail,
-        createAdminSession,
-        logAudit,
-      },
-      hashSessionToken,
-      serializeCookie,
-      googleVerifier,
-    });
-  }
-
-  if (method === "POST" && pathname === "/admin/api/auth/logout") {
-    if (!requestOriginAllowed(request, allowedOrigins)) {
-      return jsonResponse(403, { error: "Ungültige Herkunft." });
-    }
-    return handleGoogleOAuthLogout({
-      db,
-      request,
-      secureCookies,
-      store: { deleteAdminSession },
-      hashSessionToken,
-      env,
-      serializeCookie,
-    });
-  }
-
-  // Passwortloser Admin-Beitritt per E-Mail-Einmalcode (nur Owner erzeugt den Link)
-  if (method === "POST" && pathname === "/admin/api/auth/invite") {
-    if (!requestOriginAllowed(request, allowedOrigins)) {
-      return jsonResponse(403, { error: "Ungültige Herkunft." });
-    }
-    const parsed = await readJson(request);
-    if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-    const loginToken = String(parsed.body.token ?? "");
-    if (!loginToken) return jsonResponse(400, { error: "Token fehlt." });
-    const tokenHash = await hashSessionToken(loginToken, sessionSecret);
-    const inviteToken = await consumeAdminInviteToken(db, tokenHash, nowMs);
-    if (!inviteToken) return jsonResponse(401, { error: "Dieser Admin-Link ist ungültig oder abgelaufen." });
-    if (inviteToken.email === adminEmail) await ensureOwner(db, inviteToken.email, nowMs);
-    const admin = await findAdminByEmail(db, inviteToken.email);
-    if (!admin || !admin.active) {
-      return jsonResponse(403, { error: "Für diese E-Mail-Adresse ist keine Adminrolle aktiv." });
-    }
-    const sessionToken = randomToken(32);
-    const expiresAt = new Date(nowMs + ADMIN_SESSION_HOURS * 60 * 60 * 1000).toISOString();
-    await createAdminSession(
-      db,
-      {
-        tokenHash: await hashSessionToken(sessionToken, sessionSecret),
-        adminId: admin.id,
-        email: admin.email,
-        authMethod: "invite",
-        expiresAt,
-      },
-      nowMs,
-    );
-    await logAudit(db, admin.email, "admin_invite_login", admin.id, nowMs);
-    const cookie = serializeCookie(adminCookieName, sessionToken, {
-      path: "/admin",
-      httpOnly: true,
-      secure: secureCookies,
-      sameSite: "Lax",
-      maxAge: ADMIN_SESSION_HOURS * 60 * 60,
-    });
-    return jsonResponse(200, { ok: true, email: admin.email, role: admin.role }, { "Set-Cookie": cookie });
   }
 
   // Step 1 of email-code login: send a 6-digit code to the user's email
@@ -714,7 +571,6 @@ export async function handleApiRequest(request, env, options = {}) {
         role: auth.admin.role,
         isOwner,
         authMethod: auth.authMethod,
-        googleConfigured: Boolean(env.GOOGLE_OAUTH_CLIENT_ID),
         mailProvider: getMailProvider(env),
       });
     }
@@ -739,7 +595,6 @@ export async function handleApiRequest(request, env, options = {}) {
         email: actor,
         role: auth.admin.role,
         authMethod: auth.authMethod,
-        googleConfigured: Boolean(env.GOOGLE_OAUTH_CLIENT_ID),
         content: Object.fromEntries(
           CONTENT_KEYS.map((key) => [key, content[key]?.html?.trim() ? content[key].html : sanitizeRichText(CONTENT_DEFAULTS[key])]),
         ),
@@ -1168,33 +1023,6 @@ export async function handleApiRequest(request, env, options = {}) {
         invitationId: invitation.id,
         reactivated: Boolean(result.reactivated),
       });
-    }
-
-    // Einmal-Login-Link für einen Admin erzeugen (nur Owner, 15 Minuten gültig)
-    if (method === "POST" && pathname === "/admin/api/admins/invite-link") {
-      if (!isOwner) return jsonResponse(403, { error: "Nur der Owner kann Admin-Einladungen erzeugen." });
-      const parsed = await readJson(request);
-      if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-      const email = normalizeEmail(parsed.body.email);
-      if (!isValidEmail(email)) return jsonResponse(400, { error: "Bitte eine gültige E-Mail-Adresse angeben." });
-      const admin = await findAdminByEmail(db, email);
-      if (!admin || !admin.active) {
-        return jsonResponse(404, { error: "Diese E-Mail-Adresse hat keine aktive Adminrolle." });
-      }
-      const rawToken = randomToken(32);
-      const expiresAt = new Date(nowMs + 15 * 60 * 1000).toISOString();
-      await createAdminInviteToken(
-        db,
-        {
-          tokenHash: await hashSessionToken(rawToken, sessionSecret),
-          email,
-          expiresAt,
-          createdBy: actor,
-        },
-        nowMs,
-      );
-      await logAudit(db, actor, "admin_invite_link_created", email, nowMs);
-      return jsonResponse(201, { ok: true, email, token: rawToken, expiresAt, path: `/admin?invite=${rawToken}` });
     }
 
     const adminMatch = pathname.match(/^\/admin\/api\/admins\/([0-9a-f-]+)$/i);

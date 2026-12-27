@@ -210,6 +210,18 @@ test("fehlgeschlagene Gast-Logins werden pro IP und E-Mail begrenzt", async () =
   }
 });
 
+test("Cloudflare Access akzeptiert auch das CF_Authorization-Cookie", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const token = adminToken({ pair });
+    const response = await request(h.base, "/admin/api/overview", { headers: { cookie: `CF_Authorization=${token}` } });
+    assert.equal(response.status, 200);
+  } finally {
+    await h.close();
+  }
+});
+
 test("Admin-API ist ohne gültiges Cloudflare-Access-JWT gesperrt", async () => {
   const { verifier } = createVerifier();
   const h = await makeHarness({ cfVerifier: verifier });

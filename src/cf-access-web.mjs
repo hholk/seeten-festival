@@ -151,10 +151,28 @@ export class CfAccessVerifier {
     let token = null;
     if (headers && typeof headers.get === "function") {
       token = headers.get("cf-access-jwt-assertion");
+      if (!token) token = cookieValue(headers.get("cookie"), "CF_Authorization");
     } else if (headers) {
       const raw = headers["cf-access-jwt-assertion"];
       token = Array.isArray(raw) ? raw[0] : raw;
+      if (!token) token = cookieValue(headers.cookie, "CF_Authorization");
     }
     return this.verifyToken(token);
   }
+}
+
+function cookieValue(header, name) {
+  if (!header) return null;
+  for (const part of String(header).split(";")) {
+    const index = part.indexOf("=");
+    if (index < 0) continue;
+    if (part.slice(0, index).trim() !== name) continue;
+    const raw = part.slice(index + 1).trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return null;
 }
