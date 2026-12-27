@@ -4,11 +4,10 @@ export const DEFAULT_EVENT = {
   name: "Seeten-Festival",
   claim: "Ein Wochenende in und vor der Halle. Zelt aufbauen, Musik an, bleiben.",
   description:
-    "Ein privates Wochenende für rund 100 Freunde. Gefeiert wird drinnen, der linke, nördliche Hallenteil ist unsere wetterfeste Party-Location.",
+    "Ein privates Wochenende unter Freunden. Gefeiert wird drinnen, der linke, nördliche Hallenteil ist unsere wetterfeste Party-Location.",
   dates: "Freitag, 30. Juli – Sonntag, 1. August 2027",
   location: "Remseder Straße 21, 49196 Bad Laer",
   locationDetail: "Linker Teil der Halle (nördlich) · Party-Location",
-  capacity: 100,
   registrationOpen: true,
   invitationOnly: false,
   publicNote: "Eine private Feier unter Freunden. Kein Eintritt, kein Ticketverkauf.",
@@ -44,13 +43,8 @@ export async function getEvent(db) {
   const stored = (await getSetting(db, "event", {})) || {};
   const merged = { ...DEFAULT_EVENT, ...stored };
   delete merged.price;
+  delete merged.capacity;
   return merged;
-}
-
-function clampCapacity(value) {
-  const number = Number(value);
-  if (!Number.isInteger(number) || number < 1) return 100;
-  return Math.min(number, 10000);
 }
 
 export async function saveEvent(db, patch, nowMs = Date.now()) {
@@ -67,7 +61,6 @@ export async function saveEvent(db, patch, nowMs = Date.now()) {
     dates: pick("dates", 120),
     location: pick("location", 160),
     locationDetail: pick("locationDetail", 160),
-    capacity: clampCapacity(patch.capacity ?? current.capacity),
     registrationOpen: patch.registrationOpen === undefined ? current.registrationOpen : Boolean(patch.registrationOpen),
     invitationOnly: patch.invitationOnly === undefined ? current.invitationOnly : Boolean(patch.invitationOnly),
     publicNote: pick("publicNote", 300),
@@ -689,8 +682,5 @@ export async function getStats(db) {
     }
   }
 
-  const event = await getEvent(db);
-  stats.capacity = event.capacity;
-  stats.spotsLeft = Math.max(0, event.capacity - stats.acceptedPeople);
   return stats;
 }

@@ -67,7 +67,11 @@ function showPane(name) {
   $$(".tab").forEach((tab) => {
     const active = tab.dataset.tab === name;
     tab.classList.toggle("is-active", active);
-    tab.setAttribute("aria-selected", String(active));
+    if (active) {
+      tab.setAttribute("aria-current", "page");
+      $("#pane-title").textContent = tab.textContent;
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    } else tab.removeAttribute("aria-current");
   });
   $$(".admin-pane").forEach((pane) => {
     pane.hidden = pane.id !== `pane-${name}`;
@@ -98,69 +102,79 @@ const foodLabels = {
   noch_offen: "Noch offen",
 };
 
-function renderPills(containerSelector, counts, labels) {
-  const list = $(containerSelector);
-  list.replaceChildren();
-  for (const [key, label] of Object.entries(labels)) {
-    const li = el("li");
-    li.append(el("span", "", label), el("strong", "", String(counts?.[key] || 0)));
-    list.append(li);
-  }
+function renderBars(containerSelector, counts, labels) {
+  const values = Object.keys(labels).map((key) => Number(counts?.[key] || 0));
+  const max = Math.max(1, ...values);
+  $(containerSelector).replaceChildren(
+    ...Object.values(labels).map((label, index) => {
+      const li = el("li");
+      const bar = el("progress");
+      bar.max = max;
+      bar.value = values[index];
+      bar.setAttribute("aria-label", label);
+      li.append(el("span", "", label), bar, el("strong", "", String(values[index])));
+      return li;
+    }),
+  );
 }
 
-function renderStats(stats, event, mailProvider) {
-  const grid = $("#stats-grid");
-  grid.replaceChildren();
+function renderStats(stats, mailProvider) {
   const cards = [
-    ["Zugesagt", `${stats.acceptedPeople}`],
-    ["Erwachsene / Kinder", `${stats.acceptedAdults} / ${stats.acceptedChildren}`],
-    ["Registrierte E-Mails", `${stats.invitations}`],
-    ["Noch offen", `${stats.undecided}`],
-    ["Freie Plätze", `${stats.spotsLeft}`],
+    ["Personen zugesagt", stats.acceptedPeople, `${stats.acceptedAdults} Erwachsene, ${stats.acceptedChildren} Kinder`],
+    ["Zusagen", stats.accepted, `${stats.declined} Absagen`],
+    ["Noch offen", stats.undecided, `${stats.invitations} Adressen insgesamt`],
+    ["Schlafen vor Ort", stats.camping, "Zusagen mit Schlafplatz"],
   ];
-  for (const [label, value] of cards) {
-    const card = el("div", "stat");
-    card.append(el("small", "", label), el("strong", "", String(value)));
-    grid.append(card);
-  }
-  const people = stats.acceptedPeople ?? stats.accepted;
-  const pct = Math.min(100, Math.round((people / Math.max(1, event.capacity)) * 100));
-  const bar = $("#capacity-bar");
-  bar.setAttribute("data-progress", String(Math.round(pct / 10) * 10));
-  bar.setAttribute("aria-valuenow", String(pct));
-  $("#capacity-text").textContent = `${people} von ${event.capacity} Plätzen zugesagt (${pct} %).`;
-  $("#stat-accepted").textContent = `${stats.accepted} (${people} Pers.)`;
-  $("#stat-declined").textContent = String(stats.declined);
-  $("#stat-undecided").textContent = String(stats.undecided);
-  $("#stat-camping").textContent = String(stats.camping);
+  $("#stats-grid").replaceChildren(
+    ...cards.map(([label, value, detail]) => {
+      const card = el("div", "kpi");
+      card.append(el("small", "", label), el("strong", "", String(value)), el("span", "", detail));
+      return card;
+    }),
+  );
 
-  renderPills("#sleeping-breakdown", stats.campingTypes, campingLabels);
-  renderPills("#food-breakdown", stats.foodTypes, foodLabels);
-  $("#dietary-notes-summary").textContent =
-    stats.dietaryNotesCount > 0
-      ? `${stats.dietaryNotesCount} Person(en) haben Allergien oder besondere Essenswünsche angegeben.`
-      : "Bisher keine besonderen Allergien oder Essenshinweise eingetragen.";
+  renderBars("#sleeping-breakdown", stats.campingTypes, campingLabels);
+  renderBars("#food-breakdown", stats.foodTypes, foodLabels);
+  $("#dietary-notes-summary").textContent = stats.dietaryNotesCount
+    ? `${stats.dietaryNotesCount} mit Allergien oder Essenswünschen`
+    : "";
 
   const mailBanner = $("#mail-status-banner");
-  if (mailProvider === "none") {
-    mailBanner.textContent =
-      "Der E-Mail-Versand ist nicht eingerichtet. Codes aus dem Tab „Einladungen“ funktionieren trotzdem.";
-    mailBanner.hidden = false;
-  } else {
-    mailBanner.textContent = `E-Mail-Versand für Anmeldecodes aktiv (${mailProvider}).`;
-    mailBanner.hidden = false;
-  }
+  mailBanner.textContent = "Der E-Mail-Versand ist nicht eingerichtet. Codes aus den Einladungen funktionieren trotzdem.";
+  mailBanner.hidden = mailProvider !== "none";
 }
+
+const actionLabels = {
+  otp_sent: "Anmeldecode verschickt",
+  otp_send_failed: "Versand des Codes fehlgeschlagen",
+  guest_login_otp: "Angemeldet",
+  guest_login_code: "Mit Einladungscode angemeldet",
+  registration_updated: "Anmeldung gespeichert",
+  registration_admin_updated: "Anmeldung von der Orga geändert",
+  invitation_created: "Einladung erstellt",
+  invitation_revoked: "Einladung widerrufen",
+  event_updated: "Festivaldaten geändert",
+  content_updated: "Inhalte geändert",
+  newsletter_sent: "Newsletter verschickt",
+  newsletter_unsubscribed: "Newsletter abbestellt",
+};
 
 function renderAudit(entries) {
   const list = $("#audit-list");
-  list.replaceChildren();
   if (!entries.length) {
-    list.append(el("li", "", "Noch keine Aktivitäten."));
+    list.replaceChildren(el("li", "hint", "Noch keine Aktivitäten."));
     return;
   }
   list.replaceChildren(
-    ...entries.map((entry) => el("li", "", `${fmtDate(entry.created_at)} · ${entry.action} · ${entry.actor}`)),
+    ...entries.map((entry) => {
+      const li = el("li");
+      li.append(
+        el("strong", "", actionLabels[entry.action] || entry.action),
+        el("span", "", entry.actor),
+        el("time", "", fmtDate(entry.created_at)),
+      );
+      return li;
+    }),
   );
 }
 
@@ -180,7 +194,13 @@ function renderGuests(invitations) {
   const body = $("#guests-body");
   body.replaceChildren();
   const query = ($("#guest-search")?.value || "").trim().toLowerCase();
-  const statusFilter = $("#guest-filter-status")?.value || "all";
+  const statusFilter = state.guestFilter || "all";
+  $$("#guest-filter button").forEach((button) => {
+    const status = button.dataset.status;
+    const count = invitations.filter((i) => status === "all" || (!i.revoked_at && (i.attendance || "noch_offen") === status));
+    button.querySelector("span").textContent = String(count.length);
+    button.setAttribute("aria-pressed", String(status === statusFilter));
+  });
 
   const filtered = invitations.filter((item) => {
     const revoked = Boolean(item.revoked_at || item.revokedAt || item.status === "revoked");
@@ -235,7 +255,7 @@ function renderGuests(invitations) {
     const notesTd = el("td", "", item.notes || "–");
 
     const actionsTd = el("td");
-    const button = el("button", "btn btn-outline btn-small", "Bearbeiten");
+    const button = el("button", "btn btn-quiet btn-small", "Bearbeiten");
     button.type = "button";
     button.dataset.editRegistration = item.id;
     actionsTd.append(button);
@@ -621,7 +641,7 @@ function renderAdmins(admins, isOwner) {
 
 function fillEventForm(event) {
   const form = $("#event-form");
-  for (const key of ["name", "claim", "dates", "location", "locationDetail", "capacity", "publicNote", "description", "privateInfo", "contactEmail"]) {
+  for (const key of ["name", "claim", "dates", "location", "locationDetail", "publicNote", "description", "privateInfo", "contactEmail"]) {
     if (form.elements[key]) form.elements[key].value = event[key] ?? "";
   }
   form.elements.registrationOpen.checked = Boolean(event.registrationOpen);
@@ -656,7 +676,8 @@ async function refresh() {
     $("#admin-loading").hidden = true;
     $("#admin-denied").hidden = true;
     $("#admin-app").hidden = false;
-    renderStats(overview.stats, overview.event, overview.mailProvider);
+    $("#side-nav").hidden = false;
+    renderStats(overview.stats, overview.mailProvider);
     renderAudit(overview.audit);
     renderGuests(invitations.invitations);
     renderInvitations(invitations.invitations);
@@ -675,6 +696,7 @@ async function refresh() {
     if (error.status === 401 || error.status === 403) {
       $("#admin-loading").hidden = true;
       $("#admin-app").hidden = true;
+      $("#side-nav").hidden = true;
       $("#admin-denied").hidden = false;
       $("#admin-denied-text").textContent = error.message;
     } else {
@@ -687,7 +709,12 @@ async function refresh() {
 $$(".tab").forEach((tab) => tab.addEventListener("click", () => showPane(tab.dataset.tab)));
 $$("[data-open-tab]").forEach((button) => button.addEventListener("click", () => showPane(button.dataset.openTab)));
 $("#guest-search")?.addEventListener("input", () => renderGuests(state.invitations));
-$("#guest-filter-status")?.addEventListener("change", () => renderGuests(state.invitations));
+$$("#guest-filter button").forEach((button) =>
+  button.addEventListener("click", () => {
+    state.guestFilter = button.dataset.status;
+    renderGuests(state.invitations);
+  }),
+);
 $("#answers-search")?.addEventListener("input", () => renderAnswers(state.answers));
 $("#answers-filter-status")?.addEventListener("change", () => renderAnswers(state.answers));
 $("#answers-refresh")?.addEventListener("click", () => refresh());
@@ -780,42 +807,47 @@ $("#guests-body").addEventListener("click", (event) => {
   if (!button) return;
   const item = state.invitations.find((entry) => entry.id === button.dataset.editRegistration);
   if (!item) return;
-  const attendance = prompt("Teilnahme: zugesagt, abgesagt oder noch_offen", item.attendance || "noch_offen");
-  if (attendance === null) return;
-  const camping = prompt("Schlafen: zelt, camper, wohnwagen, halle, ohne oder noch_offen", item.camping || "noch_offen");
-  if (camping === null) return;
-  const foodPreference = prompt("Essen: alles, vegetarisch, vegan, sonstiges oder noch_offen", item.food_preference || "noch_offen");
-  if (foodPreference === null) return;
-  const foodNotes = prompt("Allergien / Essenswünsche (optional)", item.food_notes || "");
-  if (foodNotes === null) return;
-  const adults = prompt("Erwachsene (1 bis 10)", item.adults || 1);
-  if (adults === null) return;
-  const children = prompt("Kinder (0 bis 10)", item.children || 0);
-  if (children === null) return;
-  const note = prompt("Mitbringsel / Notiz (optional)", item.notes || "");
-  if (note === null) return;
-  api(`/admin/api/registrations/${item.id}`, {
-    method: "PUT",
-    body: JSON.stringify({
-      displayName: item.display_name || item.name || "",
-      adults,
-      children,
-      attendance,
-      camping,
-      foodPreference,
-      foodNotes,
-      arrival: item.arrival || "",
-      departure: item.departure || "",
-      notes: note,
-    }),
-  }).then(refresh).catch((error) => showError(error.message));
+  const form = $("#edit-form");
+  const values = {
+    displayName: item.display_name || item.name || "",
+    attendance: item.attendance || "noch_offen",
+    adults: item.adults || 1,
+    children: item.children || 0,
+    camping: item.camping || "noch_offen",
+    foodPreference: item.food_preference || "noch_offen",
+    foodNotes: item.food_notes || "",
+    arrival: item.arrival || "",
+    departure: item.departure || "",
+    notes: item.notes || "",
+  };
+  for (const [name, value] of Object.entries(values)) form.elements[name].value = String(value);
+  form.dataset.id = item.id;
+  $("#edit-email").textContent = item.email;
+  setMessage("#edit-message", "");
+  $("#edit-dialog").showModal();
+});
+
+$("#edit-close").addEventListener("click", () => $("#edit-dialog").close());
+
+$("#edit-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    await api(`/admin/api/registrations/${form.dataset.id}`, {
+      method: "PUT",
+      body: JSON.stringify(Object.fromEntries(new FormData(form))),
+    });
+    $("#edit-dialog").close();
+    await refresh();
+  } catch (error) {
+    setMessage("#edit-message", error.message, "error");
+  }
 });
 
 $("#event-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const data = Object.fromEntries(new FormData(form).entries());
-  data.capacity = Number(data.capacity);
   data.registrationOpen = form.elements.registrationOpen.checked;
   data.invitationOnly = form.elements.invitationOnly.checked;
   setMessage("#event-message", "");

@@ -1070,14 +1070,6 @@ export async function handleApiRequest(request, env, options = {}) {
     if (method === "PUT" && pathname === "/admin/api/event") {
       const parsed = await readJson(request);
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-      const requestedCapacity = Number(parsed.body.capacity);
-      if (!Number.isInteger(requestedCapacity) || requestedCapacity < 1) {
-        return jsonResponse(400, { error: "Kapazität muss eine positive ganze Zahl sein." });
-      }
-      const currentStats = await getStats(db);
-      if (requestedCapacity < currentStats.acceptedPeople) {
-        return jsonResponse(400, { error: `Kapazität darf nicht unter ${currentStats.acceptedPeople} zugesagten Personen liegen.` });
-      }
       if (parsed.body.contactEmail && !isValidEmail(parsed.body.contactEmail)) {
         return jsonResponse(400, { error: "Kontakt-E-Mail ist ungültig." });
       }

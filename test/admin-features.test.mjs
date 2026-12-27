@@ -573,53 +573,6 @@ test("OTP-Login wird abgelehnt, sobald die Einladung abgelaufen ist", async () =
   }
 });
 
-test("Kapazität wird gegen zugesagte Personen geprüft, nicht gegen Anmeldezeilen", async () => {
-  const { verifier, pair } = createVerifier();
-  const h = await makeHarness({ cfVerifier: verifier });
-  try {
-    const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
-    const guest = await request(h.base, "/admin/api/invitations", {
-      method: "POST",
-      headers: owner,
-      body: { email: "gruppe@example.com", name: "Gruppe" },
-    });
-    const login = await request(h.base, "/api/auth/login", {
-      method: "POST",
-      body: { email: "gruppe@example.com", code: guest.data.code },
-    });
-    const cookie = cookieFrom(login.response);
-    const saved = await request(h.base, "/api/me/registration", {
-      method: "PUT",
-      cookie,
-      body: { displayName: "Gruppe", guestsCount: 5, attendance: "zugesagt", privacyAccepted: true },
-    });
-    assert.equal(saved.status, 200);
-
-    // 1 Anmeldezeile, aber 5 Personen: Kapazität 3 liegt unter den Personen und muss abgelehnt werden.
-    const tooSmall = await request(h.base, "/admin/api/event", {
-      method: "PUT",
-      headers: owner,
-      body: { capacity: 3 },
-    });
-    assert.equal(tooSmall.status, 400);
-
-    const exact = await request(h.base, "/admin/api/event", {
-      method: "PUT",
-      headers: owner,
-      body: { capacity: 5 },
-    });
-    assert.equal(exact.status, 200);
-    assert.equal(exact.data.event.capacity, 5);
-
-    const stats = await request(h.base, "/admin/api/overview", { headers: owner });
-    assert.equal(stats.data.stats.accepted, 1);
-    assert.equal(stats.data.stats.acceptedPeople, 5);
-    assert.equal(stats.data.stats.spotsLeft, 0);
-  } finally {
-    await h.close();
-  }
-});
-
 test("consumeLoginCode ist atomar und neue Codes invalidieren ältere", async () => {
   const h = await makeHarness({ sendMail: false });
   try {
@@ -823,7 +776,6 @@ test("Öffentliche Inhalte übernehmen Event-Claim/Hinweis, solange kein WYSIWYG
         dates: "29. Juli – 1. August 2027",
         location: "Remseder Straße 21, 49196 Bad Laer",
         locationDetail: "Linker Teil der Halle",
-        capacity: 100,
         publicNote: "Eigener Hinweis aus den Festivaldaten.",
         description: "Beschreibung",
         privateInfo: "",
