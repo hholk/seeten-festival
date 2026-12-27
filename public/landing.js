@@ -25,49 +25,55 @@ function applyPhotoAlbum(album) {
   section.hidden = false;
 }
 
-async function loadContent() {
-  try {
-    const response = await fetch("/api/content", { headers: { accept: "application/json" } });
-    if (!response.ok) return;
-    const { content, photoAlbum } = await response.json();
-    if (content) {
-      setRich("#hero-claim", content.landing_hero);
-      setRich("#landing-camp-copy", content.landing_camp);
-      setRich("#event-note", content.landing_disclaimer);
+async function fetchJson(path) {
+  const response = await fetch(path, { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error(`${path} failed (${response.status})`);
+  return response.json();
+}
+
+function applyEvent(event) {
+  if (!event) return;
+  setText("#hero-claim", event.claim);
+  setText("#hero-desc", event.description);
+  setText("#event-dates", event.dates);
+  setText("#event-location", event.location);
+  setText("#event-location-detail", event.locationDetail);
+  setText("#event-note", event.publicNote);
+  const status = $("#registration-status");
+  if (status) {
+    if (!event.registrationOpen) {
+      status.textContent = "Anmeldung derzeit geschlossen";
+    } else if (event.dates && event.location) {
+      status.textContent = `${event.dates} · ${event.location}`;
     }
-    applyPhotoAlbum(photoAlbum);
-  } catch {
-    // Static fallback copy remains visible.
   }
 }
 
-async function loadEvent() {
-  try {
-    const response = await fetch("/api/event", { headers: { accept: "application/json" } });
-    if (!response.ok) return;
-    const { event } = await response.json();
-    if (!event) return;
-    setText("#hero-claim", event.claim);
-    setText("#hero-desc", event.description);
-    setText("#event-dates", event.dates);
-    setText("#event-location", event.location);
-    setText("#event-location-detail", event.locationDetail);
-    setText("#event-note", event.publicNote);
-    const status = $("#registration-status");
-    if (status) {
-      if (!event.registrationOpen) {
-        status.textContent = "Anmeldung derzeit geschlossen";
-      } else if (event.dates && event.location) {
-        status.textContent = `${event.dates} · ${event.location}`;
-      }
-    }
-  } catch {
-    // Static fallback copy remains visible.
+function applyContent({ content, photoAlbum } = {}) {
+  if (content) {
+    setRich("#hero-claim", content.landing_hero);
+    setRich("#landing-camp-copy", content.landing_camp);
+    setRich("#event-note", content.landing_disclaimer);
+  }
+  applyPhotoAlbum(photoAlbum);
+}
+
+async function loadPageData() {
+  const [eventResult, contentResult] = await Promise.allSettled([
+    fetchJson("/api/event"),
+    fetchJson("/api/content"),
+  ]);
+  // Apply event data first so custom WYSIWYG content can override shared fields
+  // (#hero-claim, #event-note, ...) regardless of which response arrived first.
+  if (eventResult.status === "fulfilled") {
+    applyEvent(eventResult.value?.event);
+  }
+  if (contentResult.status === "fulfilled") {
+    applyContent(contentResult.value);
   }
 }
 
-loadEvent();
-loadContent();
+loadPageData();
 
 const popup = $("#banner-popup");
 const requestForm = $("#banner-request-form");

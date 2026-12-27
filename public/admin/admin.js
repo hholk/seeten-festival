@@ -54,7 +54,13 @@ function showError(message) {
   const box = $("#admin-error");
   box.textContent = message;
   box.hidden = !message;
-  if (message) window.scrollTo({ top: 0, behavior: "smooth" });
+  if (message) {
+    window.scrollTo({ top: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+  }
+}
+
+function prefersReducedMotion() {
+  return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 }
 
 function showPane(name) {
@@ -170,7 +176,8 @@ function renderGuests(invitations) {
   const statusFilter = $("#guest-filter-status")?.value || "all";
 
   const filtered = invitations.filter((item) => {
-    if (statusFilter !== "all" && (item.attendance || "noch_offen") !== statusFilter) return false;
+    const revoked = Boolean(item.revoked_at || item.revokedAt || item.status === "revoked");
+    if (statusFilter !== "all" && (revoked || (item.attendance || "noch_offen") !== statusFilter)) return false;
     if (!query) return true;
     const hay = [
       item.display_name,
@@ -267,7 +274,19 @@ function buildRichToolbars() {
         if (spec.command === "createLink") {
           const url = prompt("Link-URL (https://…)", "https://");
           if (!url) return;
-          document.execCommand("createLink", false, url);
+          const trimmed = url.trim();
+          let safe = false;
+          try {
+            const parsed = new URL(trimmed);
+            safe = parsed.protocol === "https:" || parsed.protocol === "mailto:";
+          } catch {
+            safe = false;
+          }
+          if (!safe) {
+            setMessage("#content-message", "Ungültige Link-URL. Erlaubt sind nur https://- oder mailto:-Links.", "error");
+            return;
+          }
+          document.execCommand("createLink", false, trimmed);
         } else if (spec.value) {
           document.execCommand(spec.command, false, spec.value);
         } else {
@@ -467,7 +486,8 @@ function fillNewsletter(recipientsCount, log, mailProvider) {
 
 async function loadNewsletter() {
   try {
-    const data = await api("/admin/api/newsletter");
+    const audience = $("#newsletter-audience")?.value || "all";
+    const data = await api(`/admin/api/newsletter?audience=${encodeURIComponent(audience)}`);
     state.newsletter = data;
     fillNewsletter(data.recipientsCount, data.log, data.mailProvider);
   } catch (error) {
@@ -565,7 +585,13 @@ async function refresh() {
       api("/admin/api/todos"),
       api("/admin/api/newsletter"),
     ]);
-    const [answersRes, todosRes, newsletterRes] = optional.map((r) => (r.status === "fulfilled" ? r.value : null));
+    const optionalLabels = ["Antworten", "Todos", "Newsletter"];
+    const optionalErrors = [];
+    const [answersRes, todosRes, newsletterRes] = optional.map((result, index) => {
+      if (result.status === "fulfilled") return result.value;
+      optionalErrors.push(`${optionalLabels[index]}: ${result.reason?.message || "Laden fehlgeschlagen"}`);
+      return null;
+    });
     state.overview = overview;
     state.invitations = invitations.invitations;
     state.me = { email: overview.email, role: overview.role, isOwner: Boolean(overview.isOwner), authMethod: overview.authMethod };
@@ -589,7 +615,7 @@ async function refresh() {
     renderPhotoAlbum(overview.photoAlbum || null);
     fillNewsletter(state.newsletter.recipientsCount || 0, state.newsletter.log || [], state.newsletter.mailProvider || overview.mailProvider);
     renderAdmins(overview.admins, overview.isOwner);
-    showError("");
+    showError(optionalErrors.length ? `Einige Bereiche konnten nicht geladen werden: ${optionalErrors.join("; ")}` : "");
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
       $("#admin-loading").hidden = true;
@@ -597,7 +623,8 @@ async function refresh() {
       $("#admin-denied").hidden = false;
       $("#admin-denied-text").textContent = error.message;
     } else {
-      showError(error.message);
+      $("#admin-loading").hidden = true;
+      showError(error.message || "Adminbereich konnte nicht geladen werden. Bitte Seite neu laden.");
     }
   }
 }
@@ -842,12 +869,6 @@ $("#content-image-insert")?.addEventListener("click", () => {
   setMessage("#image-message", "Bild eingefügt. Mit „Inhalte speichern“ übernehmen.", "ok");
 });
 
-$$(".rte-editor").forEach((editor) => {
-  editor.addEventListener("input", () => {
-    state.contentDirty = true;
-  });
-});
-
 $("#todo-form")?.addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -869,6 +890,15 @@ $("#todo-board")?.addEventListener("click", (event) => {
   if (!card) return;
   const todo = state.todos.find((item) => item.id === card.dataset.todoId);
   if (todo) openTodoDialog(todo);
+});
+
+$("#todo-new")?.addEventListener("click", () => {
+  const form = $("#todo-form");
+  if (!form) return;
+  setMessage("#todo-message", "");
+  form.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+  const titleInput = form.querySelector('[name="title"]');
+  if (titleInput) titleInput.focus({ preventScroll: true });
 });
 
 $("#todo-edit-form")?.addEventListener("submit", async (event) => {
@@ -932,6 +962,24 @@ $("#newsletter-preview-button")?.addEventListener("click", async () => {
     box.hidden = false;
   } catch (error) {
     setMessage("#newsletter-message", error.message, "error");
+  }
+});
+
+let newsletterAudienceSeq = 0;
+$("#newsletter-audience")?.addEventListener("change", async (event) => {
+  const audience = event.currentTarget.value || "all";
+  const requestId = ++newsletterAudienceSeq;
+  const hint = $("#newsletter-recipient-hint");
+  if (hint) hint.textContent = "Empfänger werden geladen …";
+  try {
+    const data = await api(`/admin/api/newsletter?audience=${encodeURIComponent(audience)}`);
+    if (requestId !== newsletterAudienceSeq) return;
+    state.newsletter = { ...(state.newsletter || {}), ...data };
+    fillNewsletter(data.recipientsCount, data.log || state.newsletter.log || [], data.mailProvider);
+    showError("");
+  } catch (error) {
+    if (requestId !== newsletterAudienceSeq) return;
+    showError(error.message);
   }
 });
 

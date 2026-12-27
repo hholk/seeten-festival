@@ -14,6 +14,10 @@ const registrationForm = $("#registration-form");
 const registrationMessage = $("#registration-message");
 const logoutButton = $("#logout-button");
 
+let currentMember = null;
+let publicContentPromise = null;
+let publicContent = null;
+
 function show(view) {
   loadingView.hidden = view !== "loading";
   loginView.hidden = view !== "login";
@@ -51,6 +55,7 @@ async function api(path, options = {}) {
 }
 
 function renderMember(data) {
+  currentMember = data;
   const { email, registration, festival } = data;
   setText("#member-email", email, "");
   setText("#data-dates", festival.dates, "Donnerstag, 29. Juli – Sonntag, 1. August 2027");
@@ -99,13 +104,34 @@ function renderMember(data) {
   show("member");
 }
 
+function renderPublicContent(content) {
+  if (content?.guests_welcome) $("#welcome-title").innerHTML = content.guests_welcome;
+  if (content?.guests_info) $("#guests-info-copy").innerHTML = content.guests_info;
+}
+
+function fetchPublicContent() {
+  if (!publicContentPromise) {
+    publicContentPromise = fetch("/api/content", {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    }).then(async (response) => {
+      if (!response.ok) throw new Error(`Inhalte konnten nicht geladen werden (${response.status}).`);
+      const payload = await response.json();
+      publicContent = payload?.content || {};
+      return publicContent;
+    });
+  }
+  return publicContentPromise;
+}
+
 async function applyPublicContent() {
+  if (publicContent) {
+    renderPublicContent(publicContent);
+    return;
+  }
   try {
-    const response = await fetch("/api/content", { credentials: "same-origin", headers: { accept: "application/json" } });
-    if (!response.ok) return;
-    const { content } = await response.json();
-    if (content?.guests_welcome) $("#welcome-title").innerHTML = content.guests_welcome;
-    if (content?.guests_info) $("#guests-info-copy").innerHTML = content.guests_info;
+    const content = await fetchPublicContent();
+    renderPublicContent(content);
   } catch {
     // Static fallback copy remains visible.
   }
@@ -221,8 +247,12 @@ registrationForm.addEventListener("submit", async (event) => {
       method: "PUT",
       body: JSON.stringify(payload),
     });
-    const current = await api("/api/me");
-    renderMember(current);
+    if (data?.registration && currentMember) {
+      renderMember({ ...currentMember, registration: data.registration });
+    } else {
+      const current = await api("/api/me");
+      renderMember(current);
+    }
     registrationMessage.textContent =
       data.registration.attendance === "zugesagt"
         ? "Gespeichert. Wir freuen uns auf dich!"

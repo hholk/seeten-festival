@@ -26,6 +26,7 @@
 
     <main id="admin-main" class="app-main">
       <div id="admin-loading" class="panel"><p>Adminbereich wird geladen …</p></div>
+      <div id="admin-error" class="alert alert-error" role="alert" hidden></div>
       <div id="admin-denied" class="panel" hidden>
         <p class="eyebrow">Zugriff</p>
         <h1>Kein Adminzugang</h1>
@@ -42,7 +43,6 @@
           <h1>Festival-Leitstand</h1>
           <p>Übersicht aller Anmeldungen, Schlafplätze, Essenswünsche, Einladungen und Festivaldaten.</p>
         </div>
-        <div id="admin-error" class="alert alert-error" role="alert" hidden></div>
         <div id="mail-status-banner" class="admin-note" hidden></div>
         <div class="summary-grid" id="stats-grid"></div>
         <div class="tabs" role="tablist" aria-label="Adminbereiche">
@@ -103,7 +103,7 @@
             <h2>Anmeldungs-Übersicht (Vorlage)</h2>
             <p class="hint">Wer kommt mit wie vielen Personen, wie schläft wer, was wird gegessen und welche Allergien oder Mitbringsel gibt es?</p>
             <div class="table-toolbar">
-              <input type="search" id="guest-search" placeholder="Nach Name, E-Mail, Essen oder Notiz filtern …" />
+              <input type="search" id="guest-search" aria-label="Anmeldungen durchsuchen" placeholder="Nach Name, E-Mail, Essen oder Notiz filtern …" />
               <select id="guest-filter-status" aria-label="Nach Teilnahme filtern">
                 <option value="all">Alle Status</option>
                 <option value="zugesagt">Nur Zusagen</option>
@@ -331,7 +331,7 @@
             <h2>Alle Antworten</h2>
             <p>Vollständige Übersicht aller Gästeantworten, gruppiert nach E-Mail-Adresse.</p>
             <div class="table-toolbar">
-              <input type="search" id="answers-search" placeholder="Nach E-Mail, Name, Status oder Notiz filtern …" />
+              <input type="search" id="answers-search" aria-label="Antworten durchsuchen" placeholder="Nach E-Mail, Name, Status oder Notiz filtern …" />
               <select id="answers-filter-status" aria-label="Nach Antwortstatus filtern">
                 <option value="all">Alle Status</option>
                 <option value="zugesagt">Nur Zusagen</option>
@@ -414,7 +414,7 @@
                 </label>
                 <label class="field">
                   <span>Empfängerkreis</span>
-                  <select name="audience">
+                  <select name="audience" id="newsletter-audience">
                     <option value="all">Alle aktiven Einladungen mit E-Mail</option>
                     <option value="registered">Nur mit Login / Registrierung</option>
                     <option value="accepted">Nur zugesagt</option>
