@@ -104,6 +104,7 @@ function renderStats(stats, event) {
 
 function renderAudit(entries) {
   const list = $("#audit-list");
+  list.replaceChildren();
   list.replaceChildren(
     ...entries.map((entry) => {
       const item = el("li", "", `${fmtDate(entry.created_at)} · ${entry.action} · ${entry.actor}`);

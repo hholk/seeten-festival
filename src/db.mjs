@@ -125,18 +125,23 @@ export function getEvent(db) {
 
 export function saveEvent(db, patch) {
   const current = getEvent(db);
+  const pick = (key, maxLength) => {
+    if (patch[key] === undefined) return current[key];
+    const value = sanitizeText(patch[key], maxLength);
+    return value || current[key];
+  };
   const next = {
     ...current,
-    name: sanitizeText(patch.name ?? current.name, 80) || DEFAULT_EVENT.name,
-    claim: sanitizeText(patch.claim ?? current.claim, 120),
-    description: sanitizeText(patch.description ?? current.description, 600),
-    dates: sanitizeText(patch.dates ?? current.dates, 120),
-    location: sanitizeText(patch.location ?? current.location, 160),
-    price: sanitizeText(patch.price ?? current.price, 120),
+    name: pick("name", 80),
+    claim: pick("claim", 120),
+    description: pick("description", 600),
+    dates: pick("dates", 120),
+    location: pick("location", 160),
+    price: pick("price", 120),
     capacity: clampCapacity(patch.capacity ?? current.capacity),
     registrationOpen: patch.registrationOpen === undefined ? current.registrationOpen : Boolean(patch.registrationOpen),
     invitationOnly: patch.invitationOnly === undefined ? current.invitationOnly : Boolean(patch.invitationOnly),
-    publicNote: sanitizeText(patch.publicNote ?? current.publicNote, 300),
+    publicNote: pick("publicNote", 300),
     privateInfo: String(patch.privateInfo ?? current.privateInfo ?? "").slice(0, 4000),
     contactEmail: normalizeEmail(patch.contactEmail ?? current.contactEmail),
   };
