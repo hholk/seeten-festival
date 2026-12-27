@@ -9,7 +9,6 @@ import {
   createSession,
   createTodo,
   deactivateAdmin,
-  deleteAdminSessionsForAdmin,
   deleteInvitation,
   deleteSession,
   deleteTodo,
@@ -70,7 +69,7 @@ import {
   verifyInviteCode,
 } from "./web-security.mjs";
 
-const MAX_BODY_BYTES = 64 * 1024;
+export const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_DAYS = 7;
 const OTP_MINUTES = 15;
 const DUMMY_PACKED_CODE = `pbkdf2:${"00".repeat(16)}:${"00".repeat(32)}`;
@@ -194,13 +193,29 @@ function privateEvent(event) {
   };
 }
 
+function normalizeOrigin(value) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    return parsed.origin;
+  } catch {
+    return "";
+  }
+}
+
 function parseAllowedOrigins(env, requestUrl) {
-  const configured = String(env.APP_ORIGIN || "")
-    .split(",")
-    .map((v) => v.trim())
-    .filter(Boolean);
+  const configured = parseConfiguredOrigins(env.APP_ORIGIN);
   if (configured.length) return new Set(configured);
   return new Set([new URL(requestUrl).origin]);
+}
+
+function parseConfiguredOrigins(value) {
+  return String(value || "")
+    .split(",")
+    .map(normalizeOrigin)
+    .filter(Boolean);
 }
 
 function requestOriginAllowed(request, allowedOrigins) {
@@ -241,8 +256,9 @@ function parseDateOrNull(value) {
   if (value === null || value === undefined || value === "") return null;
   const textValue = String(value).trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(textValue)) return undefined;
-  const parsed = new Date(`${textValue}T23:59:59.999Z`);
-  return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
+  const parsed = new Date(`${textValue}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== textValue) return undefined;
+  return `${textValue}T23:59:59.999Z`;
 }
 
 export async function handleApiRequest(request, env, options = {}) {
@@ -258,7 +274,8 @@ export async function handleApiRequest(request, env, options = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
-  const appOrigin = env.APP_ORIGIN || url.origin;
+  const configuredOrigins = parseConfiguredOrigins(env.APP_ORIGIN);
+  const appOrigin = configuredOrigins[0] || url.origin;
   const allowedOrigins = parseAllowedOrigins(env, request.url);
   const secureCookies =
     env.COOKIE_SECURE !== undefined
@@ -275,8 +292,6 @@ export async function handleApiRequest(request, env, options = {}) {
       audience: env.CF_ACCESS_AUD || "",
       now,
     });
-  if (adminEmail) await ensureOwner(db, adminEmail, nowMs);
-
   async function authenticateGuest() {
     const cookies = parseCookies(request.headers.get("cookie"));
     const token = cookies[cookieName];
@@ -392,7 +407,7 @@ export async function handleApiRequest(request, env, options = {}) {
       to: email,
       code: otp,
       event,
-      appOrigin: url.origin,
+      appOrigin,
     });
     if (!sent.ok) {
       await logAudit(db, email, "otp_send_failed", sent.error?.slice(0, 120), nowMs);
@@ -459,6 +474,7 @@ export async function handleApiRequest(request, env, options = {}) {
     const otpValid = Boolean(
       matchedOtpId &&
         (!invitation || !invitation.revoked_at) &&
+        (!invitation || !invitation.expires_at || new Date(invitation.expires_at).getTime() > nowMs) &&
         (!event.invitationOnly || Boolean(invitation)),
     );
 
@@ -467,7 +483,10 @@ export async function handleApiRequest(request, env, options = {}) {
     }
 
     if (matchedOtpId) {
-      await consumeLoginCode(db, matchedOtpId, nowMs);
+      const consumed = await consumeLoginCode(db, matchedOtpId, nowMs);
+      if (!consumed) {
+        return jsonResponse(401, { error: "E-Mail-Adresse oder Code ist nicht korrekt oder abgelaufen." });
+      }
       if (!invitation) {
         invitation = await createInvitation(
           db,
@@ -527,7 +546,7 @@ export async function handleApiRequest(request, env, options = {}) {
     const parsed = await readJson(request);
     if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
     const existing = await getRegistrationByInvitation(db, auth.session.invitation_id);
-    if (!parsed.body.privacyAccepted && !existing?.privacy_accepted_at) {
+    if (parsed.body.privacyAccepted !== true && !existing?.privacy_accepted_at) {
       return jsonResponse(400, { error: "Bitte bestätige die Datenschutzhinweise." });
     }
     // Redaktionelle Gästehinweise dürfen die Eingabegrenzen nicht umgehen.
@@ -547,7 +566,7 @@ export async function handleApiRequest(request, env, options = {}) {
         departure: parsed.body.departure,
         guests_count: parsed.body.guestsCount,
         notes: parsed.body.notes,
-        privacyAccepted: Boolean(parsed.body.privacyAccepted),
+        privacyAccepted: parsed.body.privacyAccepted === true,
       },
       nowMs,
     );
@@ -623,8 +642,10 @@ export async function handleApiRequest(request, env, options = {}) {
       const updates = {};
       for (const [key, raw] of Object.entries(source)) {
         if (!CONTENT_KEYS.includes(key)) continue;
+        if (raw !== null && raw !== undefined && String(raw).length > 16000) {
+          return jsonResponse(413, { error: `Inhalt „${key}“ ist zu lang.` });
+        }
         const sanitized = sanitizeRichText(raw, { maxLength: 8000 });
-        if (sanitized.length > 8000) return jsonResponse(413, { error: `Inhalt „${key}“ ist zu lang.` });
         updates[key] = sanitized;
       }
       if (!Object.keys(updates).length) {
@@ -644,7 +665,10 @@ export async function handleApiRequest(request, env, options = {}) {
     if (method === "PUT" && pathname === "/admin/api/photo-album") {
       const parsed = await readJson(request);
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-      const raw = parsed.body.photoAlbum ?? parsed.body;
+      if (!("photoAlbumUrl" in parsed.body)) {
+        return jsonResponse(400, { error: "Fotoalbum-Feld photoAlbumUrl fehlt." });
+      }
+      const raw = parsed.body.photoAlbumUrl;
       const checked = parsePhotoAlbum(raw);
       if (!checked.ok) return jsonResponse(400, { error: checked.error });
       const value = checked.value ? { ...checked.value, updatedAt: new Date(nowMs).toISOString() } : null;
@@ -882,7 +906,7 @@ export async function handleApiRequest(request, env, options = {}) {
       let emailSent = false;
       if (parsed.body.sendEmail && getMailProvider(env) !== "none") {
         const event = await getEvent(db);
-        const sent = await sendLoginCodeEmail(env, { to: email, code: formatted, event, appOrigin: url.origin });
+        const sent = await sendLoginCodeEmail(env, { to: email, code: formatted, event, appOrigin });
         emailSent = sent.ok;
       }
       await logAudit(db, actor, "invitation_created", invitation.id, nowMs);
@@ -966,8 +990,8 @@ export async function handleApiRequest(request, env, options = {}) {
         return jsonResponse(400, { error: "Kapazität muss eine positive ganze Zahl sein." });
       }
       const currentStats = await getStats(db);
-      if (requestedCapacity < currentStats.accepted) {
-        return jsonResponse(400, { error: `Kapazität darf nicht unter ${currentStats.accepted} Zusagen liegen.` });
+      if (requestedCapacity < currentStats.acceptedPeople) {
+        return jsonResponse(400, { error: `Kapazität darf nicht unter ${currentStats.acceptedPeople} zugesagten Personen liegen.` });
       }
       if (parsed.body.contactEmail && !isValidEmail(parsed.body.contactEmail)) {
         return jsonResponse(400, { error: "Kontakt-E-Mail ist ungültig." });
@@ -1030,7 +1054,6 @@ export async function handleApiRequest(request, env, options = {}) {
       if (!isOwner) return jsonResponse(403, { error: "Nur der Owner kann Adminrechte entziehen." });
       const result = await deactivateAdmin(db, adminMatch[1], actor, nowMs);
       if (!result.ok) return jsonResponse(400, { error: result.error });
-      await deleteAdminSessionsForAdmin(db, adminMatch[1]);
       await logAudit(db, actor, "admin_removed", adminMatch[1], nowMs);
       return jsonResponse(200, { ok: true });
     }
