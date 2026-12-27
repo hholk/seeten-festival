@@ -1,89 +1,94 @@
 # Seeten-Festival
 
-Ein eigenständiger Webstarter für das Seeten-Festival. Die Seite läuft ohne Build-Schritt, ohne Fremdpakete und ohne Datenbank direkt in einem Browser.
+Webanwendung für das Seeten-Festival mit etwa 100 Gästen: öffentliche Landingpage, geschützter Gästebereich und Adminbereich.
 
-## Was schon funktioniert
+## Funktionen
 
-- Responsive Festival-Landingpage mit ruhigem See-Farbraum und klarer Typografie
-- Programmbereich mit Suche, Tages- und Kategoriefilter
-- Alle fünf Demo-Programmpunkte erscheinen als Karten und lassen sich nach Tag, Kategorie und Suchbegriff filtern
-- „Merkzettel“ im Browser (`localStorage`) für ausgewählte Programmpunkte
-- Eigene Programmpunkte über einen einfachen Dialog hinzufügen, bearbeiten und entfernen
-- Demo-Inhalte werden sichtbar als Beispiele gekennzeichnet, solange kein bestätigter Programmpunkt eingetragen ist
-- Export und Import des persönlichen Programms als JSON
-- `public/program.js` als einzige Quelle für echte Festivaldaten
+- Öffentliche Retro-Disco-/Camping-Landingpage unter `/`
+- Banner-Pop-up für direkten Login mit E-Mail + Code
+- Geschützter Gästebereich unter `/anmeldung`
+  - Anmeldung mit E-Mail und persönlichem Einladungscode
+  - eigene Festivaldaten abrufen
+  - Teilnahme, Camping, Anreise, Abreise und Nachricht pflegen
+  - Sitzung sicher über HttpOnly-Cookie
+- Geschützter Adminbereich unter `/admin`
+  - Übersicht mit Zusagen, Absagen, offenen Antworten und Camping
+  - Gästeliste und CSV-Export
+  - Einladungen erstellen, Code einmalig anzeigen, Code neu erzeugen, widerrufen und löschen
+  - Festivaldaten und private Infos für angemeldete Gäste pflegen
+  - Owner kann weitere Admins einrichten und entfernen
+- SQLite-Datenhaltung ohne externe npm-Abhängigkeiten
+- Cloudflare Access für den Adminbereich mit serverseitiger JWT-Prüfung
 
-Die Startseite enthält bewusst keine erfundenen Termine, Bands oder Preise. Solange keine echten Festivaldaten eingetragen sind, zeigt die Seite Beispiele für die geplante Struktur und kennzeichnet sie entsprechend.
+## Lokal starten
 
-## Starten
-
-Voraussetzung: Node.js 22 oder neuer. Es werden keine Pakete installiert.
+Voraussetzung: Node.js 22 oder neuer.
 
 ```bash
+SESSION_SECRET="$(openssl rand -hex 32)" \
+CODE_PEPPER="$(openssl rand -hex 32)" \
+ADMIN_EMAIL="du@example.de" \
+APP_ORIGIN="http://127.0.0.1:4173" \
 npm start
 ```
 
-Dann http://127.0.0.1:4173 öffnen. Ein anderer Port ist über die Umgebungsvariable `PORT` möglich.
+Dann http://127.0.0.1:4173 öffnen. Die Werte sind nur ein lokales Beispiel; für den echten Betrieb werden sie über die Produktionsumgebung gesetzt.
 
-Alternativ reicht für einen schnellen Blick:
-
-```bash
-python3 -m http.server 4173 --directory public
-```
-
-Die Seite nutzt ausschließlich relative URLs und kann auch auf jedem statischen Host ausgeliefert werden.
-
-## Inhalte pflegen
-
-`public/program.js` exportiert `festival` und `program`. Ein Programmpunkt sieht so aus:
-
-```js
-{
-  id: "eroeffnung",
-  title: "Eröffnung am See",
-  day: "Freitag, 12. Juni",
-  time: "18:00",
-  category: "Auftakt",
-  place: "Uferbühne",
-  description: "Kurze Begrüßung und gemeinsamer Start in den Abend.",
-  status: "geplant"
-}
-```
-
-Pflichtfelder sind `id`, `title` und `category`. Alle anderen Felder dürfen leer bleiben. Ein leeres Datum, ein leerer Ort oder eine fehlende Beschreibung wird in der Oberfläche offen angezeigt statt erfunden.
-
-## Prüfen
+## Tests
 
 ```bash
 npm run check
-```
-
-Der Check führt Syntaxprüfung und Unit-Tests mit dem eingebauten Node-Testrunner aus. Die optionale Browserprüfung braucht eine lokal installierte Playwright-Version:
-
-```bash
 npm run test:e2e
 ```
 
-Die Browserprüfung startet keinen dauerhaften Dienst, sondern nutzt einen temporären lokalen Server.
+`npm run check` prüft Syntax und führt die Sicherheits- und API-Tests aus. `npm run test:e2e` benötigt eine lokal installierte Playwright-Version und startet einen temporären Testserver.
 
-## Mit T3 Code arbeiten
-
-Das Projekt ist in T3 Code als `Seeten-Festival` mit dem Workspace `~/Projects/seeten-festival` registriert. Neue Arbeit im Stammverzeichnis des Projekts anlegen; T3 Code legt bei Bedarf eigene Worktrees an.
-
-## Struktur
+## Architektur
 
 ```text
-public/
-  index.html       Markup und semantische Struktur
-  styles.css       Designsystem und responsive Regeln
-  program.js       editierbare Festivaldaten
-  app.js           Filter, Merkzettel, Dialog, Import/Export
-  icon.svg         Favicon
-server.mjs         kleiner lokaler Static-Server ohne Abhängigkeiten
-test/
-  program.test.mjs Unit-Tests für Filter, Validierung und Persistenzlogik
-  e2e.mjs          optionale Playwright-Prüfung
+server.mjs              HTTP-Server, Gäste- und Admin-API, statische Auslieferung
+src/db.mjs              SQLite-Schema und Datenzugriff
+src/security.mjs        Hashing, Codes, Cookies, CSV-Schutz
+src/cf-access.mjs       kryptografische Prüfung der Cloudflare-Access-JWTs
+public/index.html       öffentliche Landingpage
+public/landing.js       Eventdaten und Banner-Login
+public/anmeldung/       Gästebereich
+public/admin/           Adminbereich
+public/festival.css     Designsystem für alle Seiten
+test/                   Unit-, API- und Browsertests
 ```
+
+## Rollen
+
+| Rolle | Zugang | Rechte |
+|---|---|---|
+| Gast | E-Mail + persönlicher Einladungscode | eigene Anmeldung und eigene Festivaldaten |
+| Admin | Cloudflare Access + aktive Adminrolle in der App | Gäste, Einladungen, Festivaldaten |
+| Owner | Cloudflare Access + Ownerrolle in der App | zusätzlich Admins einrichten und entfernen |
+
+Die Cloudflare-Access-Anwendung „Seeten Festival Admin“ schützt `/admin` und `/admin/api`. Neue Admins werden in der App durch den Owner eingetragen und können sich anschließend per E-Mail-Einmalcode über Cloudflare Access anmelden. Die eigentliche Rolle wird immer serverseitig aus SQLite gelesen.
+
+## Produktionsumgebung
+
+Der Dienst läuft auf dem 1blu-VPS als systemd-Unit `seeten-festival.service` und wird über den Cloudflare Tunnel `seeten` unter `https://seeten-festival.hholk.de` veröffentlicht.
+
+Produktionswerte liegen ausschließlich auf dem Server in `/etc/seeten-festival/env` (Modus `0600`):
+
+- `SESSION_SECRET`
+- `CODE_PEPPER`
+- `ADMIN_EMAIL`
+- `CF_ACCESS_TEAM_DOMAIN`
+- `CF_ACCESS_AUD`
+- `APP_ORIGIN=https://seeten-festival.hholk.de`
+- `DATABASE_PATH=/var/lib/seeten-festival/seeten.sqlite`
+- `TRUST_PROXY=true`
+- `COOKIE_SECURE=true`
+
+Datenbank und Backups liegen unter `/var/lib/seeten-festival`, nie im Release-Verzeichnis.
+
+## Offene Angaben vor Produktivstart
+
+Termin, Ort, Preis und die vollständigen Rechtstexte sind noch nicht bestätigt. Sie werden im Adminbereich gepflegt beziehungsweise vor dem öffentlichen Produktivbetrieb ergänzt. E-Mail-Versand ist bewusst nicht eingebaut: Einladungscodes werden vom Admin erzeugt und persönlich weitergegeben.
 
 ## Lizenz
 

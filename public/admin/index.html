@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#10235c" />
+    <meta name="description" content="Geschützter Adminbereich des Seeten-Festivals." />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Admin · Seeten-Festival</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/festival.css" />
+    <script type="module" src="/admin/admin.js"></script>
+  </head>
+  <body class="app-shell">
+    <a class="skip-link" href="#admin-main">Zum Inhalt springen</a>
+    <header class="app-topbar">
+      <a class="brand" href="/">
+        <img src="/icon.svg" alt="" width="34" height="34" />
+        <span>Seeten-Festival</span>
+      </a>
+      <nav aria-label="Navigation">
+        <a href="/">Startseite</a>
+        <span id="admin-identity" class="mono"></span>
+      </nav>
+    </header>
+
+    <main id="admin-main" class="app-main">
+      <div id="admin-loading" class="panel"><p>Adminbereich wird geladen …</p></div>
+      <div id="admin-denied" class="panel" hidden>
+        <p class="eyebrow">Zugriff</p>
+        <h1>Kein Adminzugang</h1>
+        <p id="admin-denied-text">Du bist angemeldet, aber für dieses Konto ist keine Adminrolle eingerichtet.</p>
+        <a class="btn btn-outline" href="/">Zur Startseite</a>
+      </div>
+      <div id="admin-app" hidden>
+        <div class="app-head">
+          <p class="eyebrow">Geschützte Organisation</p>
+          <h1>Festival-Leitstand</h1>
+          <p>Gäste, Einladungen, Festivaldaten und Admins an einem Ort.</p>
+        </div>
+        <div id="admin-error" class="alert alert-error" role="alert" hidden></div>
+        <div class="summary-grid" id="stats-grid"></div>
+        <div class="tabs" role="tablist" aria-label="Adminbereiche">
+          <button type="button" class="tab is-active" data-tab="overview" role="tab" aria-selected="true">Übersicht</button>
+          <button type="button" class="tab" data-tab="guests" role="tab" aria-selected="false">Gäste</button>
+          <button type="button" class="tab" data-tab="invitations" role="tab" aria-selected="false">Einladungen</button>
+          <button type="button" class="tab" data-tab="event" role="tab" aria-selected="false">Festivaldaten</button>
+          <button type="button" class="tab" data-tab="team" role="tab" aria-selected="false">Team</button>
+        </div>
+
+        <section class="admin-pane" id="pane-overview" role="tabpanel">
+          <div class="split">
+            <div class="panel">
+              <h2>Auslastung</h2>
+              <div class="progress" role="progressbar" aria-label="Auslastung" aria-valuemin="0" aria-valuemax="100"><i id="capacity-bar" data-progress="0"></i></div>
+              <p id="capacity-text"></p>
+              <ul class="meta-list">
+                <li><span>Zusagen</span><strong id="stat-accepted">0</strong></li>
+                <li><span>Absagen</span><strong id="stat-declined">0</strong></li>
+                <li><span>Noch offen</span><strong id="stat-undecided">0</strong></li>
+                <li><span>Camping</span><strong id="stat-camping">0</strong></li>
+              </ul>
+            </div>
+            <div class="panel">
+              <h2>Schnellstart</h2>
+              <p>Lade Personen per E-Mail ein, erzeuge einen persönlichen Code und gib ihn einmalig weiter. Jeder Code passt nur zu dieser E-Mail-Adresse.</p>
+              <div class="row-actions">
+                <button type="button" class="btn btn-pink btn-small" data-open-tab="invitations">Einladung anlegen</button>
+                <a class="btn btn-outline btn-small" href="/admin/api/export.csv">CSV exportieren</a>
+              </div>
+              <h3 class="section-gap">Letzte Aktivitäten</h3>
+              <ul id="audit-list" class="hint audit-list"></ul>
+            </div>
+          </div>
+        </section>
+
+        <section class="admin-pane" id="pane-guests" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Gästeliste</h2>
+            <p class="hint">Hier stehen alle Eingeladenen und der aktuelle Stand ihrer Anmeldung.</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>E-Mail</th><th>Name</th><th>Teilnahme</th><th>Camping</th><th>Anreise / Abreise</th><th>Aktualisiert</th><th>Aktion</th></tr></thead>
+                <tbody id="guests-body"></tbody>
+              </table>
+            </div>
+            <div class="row-actions section-gap-sm">
+              <a class="btn btn-outline btn-small" href="/admin/api/export.csv?type=registrations">Anmeldungen als CSV</a>
+            </div>
+          </div>
+        </section>
+
+        <section class="admin-pane" id="pane-invitations" role="tabpanel" hidden>
+          <div class="panel panel-yellow">
+            <h2>Neue Einladung</h2>
+            <p>Erstelle einen persönlichen Zugangscode. Der Code wird dir nur einmal angezeigt und kann danach nicht mehr ausgelesen werden.</p>
+            <form id="invitation-form" novalidate>
+              <div class="form-grid">
+                <label class="field">
+                  <span>E-Mail-Adresse *</span>
+                  <input name="email" type="email" required placeholder="gast@beispiel.de" />
+                </label>
+                <label class="field">
+                  <span>Name <small>(optional)</small></span>
+                  <input name="name" type="text" maxlength="80" />
+                </label>
+                <label class="field">
+                  <span>Gültig bis <small>(optional)</small></span>
+                  <input name="expiresAt" type="date" />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button class="btn btn-pink" type="submit">Einladung + Code erzeugen</button>
+              </div>
+            </form>
+            <div class="code-box" id="new-code-box" hidden>
+              <small>Neuer Zugangscode</small>
+              <strong id="new-code-value"></strong>
+              <p class="hint" id="new-code-email"></p>
+              <button type="button" class="btn btn-outline btn-small" id="copy-code">Code kopieren</button>
+            </div>
+            <p class="alert" id="invitation-message" role="status" hidden></p>
+          </div>
+          <div class="panel">
+            <h2>Einladungen</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>E-Mail</th><th>Name</th><th>Code-Hinweis</th><th>Status</th><th>Erstellt</th><th>Letzter Login</th><th>Aktionen</th></tr></thead>
+                <tbody id="invitations-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="admin-pane" id="pane-event" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Festivaldaten</h2>
+            <p>Diese Angaben erscheinen auf der Landingpage beziehungsweise nach der Gäste-Anmeldung.</p>
+            <form id="event-form" novalidate>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Name</span>
+                  <input name="name" type="text" maxlength="80" required />
+                </label>
+                <label class="field">
+                  <span>Claim</span>
+                  <input name="claim" type="text" maxlength="120" />
+                </label>
+                <label class="field">
+                  <span>Termin</span>
+                  <input name="dates" type="text" maxlength="120" placeholder="z. B. 12.–14. Juni 2027" />
+                </label>
+                <label class="field">
+                  <span>Ort</span>
+                  <input name="location" type="text" maxlength="160" />
+                </label>
+                <label class="field">
+                  <span>Preis / Teilnahme</span>
+                  <input name="price" type="text" maxlength="120" placeholder="z. B. 45 € inkl. Camping" />
+                </label>
+                <label class="field">
+                  <span>Kapazität</span>
+                  <input name="capacity" type="number" min="1" max="10000" required />
+                </label>
+                <label class="field field-wide">
+                  <span>Öffentlicher Hinweis</span>
+                  <input name="publicNote" type="text" maxlength="300" />
+                </label>
+                <label class="field field-wide">
+                  <span>Beschreibung</span>
+                  <textarea name="description" maxlength="600" rows="3"></textarea>
+                </label>
+                <label class="field field-wide">
+                  <span>Private Infos für angemeldete Gäste</span>
+                  <textarea name="privateInfo" maxlength="4000" rows="4" placeholder="Anfahrt, Packliste, Ablauf, Zahlung …"></textarea>
+                </label>
+                <label class="field">
+                  <span>Kontakt-E-Mail für Gäste</span>
+                  <input name="contactEmail" type="email" maxlength="254" />
+                </label>
+                <label class="checkbox checkbox-end">
+                  <input name="registrationOpen" type="checkbox" />
+                  <span>Anmeldung für Gäste geöffnet</span>
+                </label>
+              </div>
+              <p class="alert" id="event-message" role="status" hidden></p>
+              <div class="form-actions">
+                <button class="btn btn-yellow" type="submit">Festivaldaten speichern</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section class="admin-pane" id="pane-team" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Team</h2>
+            <p>Der Owner kann weitere Admins eintragen. Neue Admins werden direkt in der App freigeschaltet und melden sich über Cloudflare Access mit einem Einmalcode an ihre E-Mail-Adresse an.</p>
+            <form id="admin-form" novalidate hidden>
+              <div class="inline-actions">
+                <label class="field field-grow">
+                  <span>E-Mail des neuen Admins</span>
+                  <input name="email" type="email" required placeholder="admin@beispiel.de" />
+                </label>
+                <button class="btn btn-pink" type="submit">Admin einrichten</button>
+              </div>
+            </form>
+            <p class="hint" id="team-readonly" hidden>Nur der Owner kann weitere Admins einrichten.</p>
+            <p class="alert" id="team-message" role="status" hidden></p>
+            <div class="table-wrap section-gap">
+              <table>
+                <thead><tr><th>E-Mail</th><th>Rolle</th><th>Status</th><th>Eingerichtet</th><th>Aktion</th></tr></thead>
+                <tbody id="admins-body"></tbody>
+              </table>
+            </div>
+            <div class="panel panel-mint section-gap">
+              <h3>Wichtig für Cloudflare Access</h3>
+              <p>Die Cloudflare-Access-Anwendung „Seeten Festival Admin“ akzeptiert E-Mail-Einmalcodes. Die eigentliche Adminrolle wird erst in der App geprüft. Entziehst du eine Rolle hier, verliert die Person sofort den Zugriff auf alle Admin-Daten.</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+    <footer class="site-footer"><div class="footer-inner"><p>Seeten-Festival · Admin</p><nav><a href="/">Startseite</a><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></nav></div></footer>
+  </body>
+</html>

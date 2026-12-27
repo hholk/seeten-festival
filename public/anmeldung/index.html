@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#10235c" />
+    <meta name="description" content="Geschützter Gästebereich des Seeten-Festivals." />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Anmeldung · Seeten-Festival</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/festival.css" />
+    <script type="module" src="/anmeldung/anmeldung.js"></script>
+  </head>
+  <body class="app-shell">
+    <a class="skip-link" href="#app-main">Zum Inhalt springen</a>
+    <header class="app-topbar">
+      <a class="brand" href="/">
+        <img src="/icon.svg" alt="" width="34" height="34" />
+        <span>Seeten-Festival</span>
+      </a>
+      <nav aria-label="Navigation">
+        <a href="/">Startseite</a>
+        <button type="button" class="btn btn-outline-light btn-small" id="logout-button" hidden>Abmelden</button>
+      </nav>
+    </header>
+
+    <main id="app-main" class="app-main narrow">
+      <div class="app-head">
+        <p class="eyebrow">Dein persönlicher Bereich</p>
+        <h1 id="page-title">Anmeldung</h1>
+        <p id="page-intro">Melde dich mit deiner E-Mail-Adresse und deinem persönlichen Zugangscode an.</p>
+      </div>
+
+      <section id="loading-view" class="panel" aria-live="polite">
+        <p>Zugang wird geprüft …</p>
+      </section>
+
+      <section id="login-view" class="panel" hidden aria-labelledby="login-title">
+        <h2 id="login-title">Mit E-Mail und Code anmelden</h2>
+        <p>Den Code hast du von der Festival-Organisation erhalten. Er gilt nur für deine E-Mail-Adresse.</p>
+        <form id="login-form" novalidate>
+          <div class="form-grid">
+            <label class="field field-wide">
+              <span>E-Mail-Adresse</span>
+              <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
+            </label>
+            <label class="field field-wide">
+              <span>Zugangscode</span>
+              <input name="code" type="text" autocomplete="one-time-code" required minlength="8" maxlength="24" placeholder="XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" />
+              <small>Groß-/Kleinschreibung und Bindestriche sind egal.</small>
+            </label>
+          </div>
+          <p class="alert alert-error" id="login-error" role="alert" hidden></p>
+          <div class="form-actions">
+            <button class="btn btn-pink" type="submit" id="login-submit">Daten abrufen <span aria-hidden="true">→</span></button>
+          </div>
+        </form>
+        <p class="hint">Noch kein Code? Wende dich an eine Person aus dem Orga-Team. Aus Sicherheitsgründen zeigen wir nicht, ob eine E-Mail eingeladen ist.</p>
+      </section>
+
+      <div id="member-view" hidden>
+        <section class="panel panel-yellow" aria-labelledby="welcome-title">
+          <p class="eyebrow">Angemeldet</p>
+          <h2 id="welcome-title">Willkommen beim Seeten-Festival.</h2>
+          <p id="member-email" class="mono"></p>
+        </section>
+
+        <section class="panel" aria-labelledby="festival-data-title">
+          <h2 id="festival-data-title">Deine Festivaldaten</h2>
+          <ul class="meta-list">
+            <li><span>Termin</span><strong id="data-dates">Noch offen</strong></li>
+            <li><span>Ort</span><strong id="data-location">Noch offen</strong></li>
+            <li><span>Preis / Teilnahme</span><strong id="data-price">Noch offen</strong></li>
+          </ul>
+          <div class="alert" id="data-private-info" hidden></div>
+          <p class="hint" id="data-contact-line" hidden></p>
+        </section>
+
+        <section class="panel" aria-labelledby="registration-title">
+          <h2 id="registration-title">Deine Anmeldung</h2>
+          <p>Ändere deine Angaben jederzeit. Die Organisatoren sehen den aktuellen Stand.</p>
+          <form id="registration-form" novalidate>
+            <div class="form-grid">
+              <label class="field field-wide">
+                <span>Anzeigename</span>
+                <input name="displayName" type="text" autocomplete="name" maxlength="80" placeholder="Wie sollen wir dich nennen?" />
+              </label>
+              <label class="field">
+                <span>Teilnahme</span>
+                <select name="attendance" required>
+                  <option value="noch_offen">Noch nicht entschieden</option>
+                  <option value="zugesagt">Ich komme</option>
+                  <option value="abgesagt">Ich kann nicht kommen</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Übernachtung</span>
+                <select name="camping">
+                  <option value="noch_offen">Noch offen</option>
+                  <option value="zelt">Zelt</option>
+                  <option value="wohnwagen">Wohnwagen</option>
+                  <option value="camper">Camper / Van</option>
+                  <option value="ohne">Ohne Übernachtung</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Anreise</span>
+                <input name="arrival" type="text" maxlength="40" placeholder="z. B. Freitagabend" />
+              </label>
+              <label class="field">
+                <span>Abreise</span>
+                <input name="departure" type="text" maxlength="40" placeholder="z. B. Sonntagmittag" />
+              </label>
+              <label class="field field-wide">
+                <span>Nachricht an die Orga <small>(optional)</small></span>
+                <textarea name="notes" maxlength="500" rows="3" placeholder="Fragen, Hinweise oder Mitbringsel"></textarea>
+              </label>
+            </div>
+            <label class="checkbox" id="privacy-row">
+              <input name="privacyAccepted" type="checkbox" required />
+              <span>Ich habe die <a href="/datenschutz" target="_blank" rel="noopener">Datenschutzhinweise</a> gelesen und möchte meine Angaben für die Festivalplanung speichern.</span>
+            </label>
+            <p class="alert" id="registration-message" role="status" aria-live="polite" hidden></p>
+            <div class="form-actions">
+              <button class="btn btn-yellow" type="submit" id="registration-submit">Anmeldung speichern</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </main>
+
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <p>Seeten-Festival · Camping. Disco. See.</p>
+        <nav aria-label="Rechtliches"><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></nav>
+      </div>
+    </footer>
+  </body>
+</html>

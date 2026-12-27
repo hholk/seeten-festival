@@ -1,13 +1,13 @@
 {
   "name": "seeten-festival",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Eine ruhige, sofort startbare Festival-Webseite mit editierbarem Programm.",
+  "description": "Seeten-Festival: öffentliche Landingpage, geschützter Gästebereich und Adminbereich für rund 100 Gäste.",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check public/app.js && node --check public/program.js && npm test",
-    "test": "node --test test/app.test.mjs test/server.test.mjs",
+    "check": "node --check server.mjs && node --check src/security.mjs && node --check src/db.mjs && node --check src/cf-access.mjs && node --check public/landing.js && node --check public/anmeldung/anmeldung.js && node --check public/admin/admin.js && npm test",
+    "test": "node --test test/security.test.mjs test/api.test.mjs",
     "test:e2e": "node --test test/e2e.mjs"
   },
   "engines": {

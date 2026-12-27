@@ -3,186 +3,168 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0b3b3c" />
-    <meta
-      name="description"
-      content="Seeten-Festival: ein Fest am Wasser. Programm, Mitmachen und Merkzettel."
-    />
-    <title>Seeten-Festival</title>
-    <link rel="icon" href="icon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="styles.css" />
-    <script type="module" src="app.js"></script>
+    <meta name="theme-color" content="#103a9e" />
+    <meta name="description" content="Seeten-Festival: Camping, Disco und ein Wochenende am See für rund 100 Menschen." />
+    <title>Seeten-Festival · Camping. Disco. See.</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/festival.css" />
+    <script type="module" src="/landing.js"></script>
   </head>
-  <body>
+  <body class="landing">
     <a class="skip-link" href="#main">Zum Inhalt springen</a>
-    <header class="site-header">
-      <a class="brand" href="#top" aria-label="Seeten-Festival Startseite">
-        <img src="icon.svg" alt="" width="34" height="34" />
-        <span class="brand-name">Seeten-Festival</span>
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Seeten-Festival Startseite">
+        <img src="/icon.svg" alt="" width="36" height="36" />
+        <span>Seeten-Festival</span>
       </a>
-      <nav aria-label="Hauptnavigation">
-        <a href="#programm">Programm</a>
-        <a href="#merkzettel" class="nav-saved">Merkzettel <span id="saved-count" hidden></span></a>
-        <a href="#mitmachen">Mitmachen</a>
+      <nav class="topnav" aria-label="Hauptnavigation">
+        <a href="#camping">Camping</a>
+        <a href="#programm">Ablauf</a>
+        <a href="/anmeldung" class="nav-cta">Anmeldung</a>
       </nav>
     </header>
 
     <main id="main">
-      <div id="top"></div>
-
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="wrap hero-inner">
-          <p class="kicker" id="festival-status">In Vorbereitung</p>
-          <h1 id="hero-title"><span id="festival-name">Seeten-Festival</span></h1>
-          <p class="hero-claim" id="festival-claim">Ein Fest am Wasser. Komm, wie du bist.</p>
-          <div class="hero-actions">
-            <a class="button button-primary" href="#programm">Programm ansehen</a>
-            <a class="button button-quiet" href="#merkzettel">Merkzettel öffnen</a>
-          </div>
-          <div class="hero-meta" aria-label="Festivalinformationen">
-            <div>
-              <span class="meta-label">Termin</span>
-              <strong id="festival-dates">Termin folgt in Kürze</strong>
-            </div>
-            <div>
-              <span class="meta-label">Ort</span>
-              <strong id="festival-location">Der genaue Ort wird noch bekannt gegeben.</strong>
-            </div>
-          </div>
-        </div>
-        <div class="shore" aria-hidden="true">
-          <div class="sun"></div>
-          <svg viewBox="0 0 1200 240" preserveAspectRatio="none">
-            <path d="M0 120C140 75 250 115 380 140s210 15 340-10 245-55 480 8v102H0z" fill="#0b3b3c"></path>
-            <path d="M0 165c170-40 320 20 490 12s300-58 470-25 180 20 240 2v86H0z" fill="#11605c"></path>
-            <path d="M0 196c170-25 310 16 480 10s310-32 500-14 170 12 220 4v44H0z" fill="#f6f1df"></path>
-          </svg>
-        </div>
-      </section>
-
-      <section id="programm" class="program-section" aria-labelledby="program-title">
-        <div class="wrap">
-          <div class="section-head">
-            <div>
-              <p class="kicker">Was passiert</p>
-              <h2 id="program-title">Programm</h2>
-            </div>
-            <p class="section-intro" id="festival-intro">
-              Musik, Begegnung und lange Abende am See. Diese Seite ist der gemeinsame Ort für das, was wir gemeinsam planen.
-            </p>
-          </div>
-
-          <p class="demo-note" id="demo-note" hidden>
-            Solange keine bestätigten Programmzeilen eingetragen sind, stehen hier Beispiele für den Aufbau. Bearbeite <code>public/program.js</code>, um echte Inhalte zu veröffentlichen.
+      <section class="hero-poster" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <p class="eyebrow eyebrow-light">Camping · Disco · See</p>
+          <h1 id="hero-title">SEETEN<br /><span>FESTIVAL</span></h1>
+          <p class="hero-claim" id="hero-claim">Camping. Disco. See.</p>
+          <p class="hero-desc">
+            Ein Wochenende am Wasser für rund 100 Menschen: Zelte aufbauen, zusammen feiern und die Nacht zum Tag machen.
           </p>
-
-          <div class="program-toolbar" role="search" aria-label="Programm filtern">
-            <label class="search-field">
-              <span>Im Programm suchen</span>
-              <input id="program-search" type="search" placeholder="Titel, Ort, Kategorie …" autocomplete="off" />
-            </label>
-            <div class="filter-group" aria-label="Nach Kategorie filtern">
-              <button type="button" class="chip is-active" data-category="all">Alle</button>
-            </div>
-            <button type="button" id="open-editor" class="button button-outline">Eigenen Punkt hinzufügen</button>
+          <div class="hero-actions">
+            <a class="btn btn-yellow" href="/anmeldung">Zur Anmeldung <span aria-hidden="true">→</span></a>
+            <a class="btn btn-outline-light" href="#programm">So läuft es</a>
           </div>
-
-          <div class="day-chips" id="day-chips" aria-label="Nach Tag filtern"></div>
-
-          <p class="result-count" id="result-count" role="status" aria-live="polite"></p>
-          <div class="program-grid" id="program-list"></div>
-          <div class="empty-state" id="empty-state" hidden>
-            <h3>Kein Programmpunkt gefunden</h3>
-            <p>Ändere die Suche oder setze die Filter zurück.</p>
-            <button type="button" class="button button-outline" id="reset-filters">Filter zurücksetzen</button>
+          <p class="hero-meta" id="registration-status">Für rund 100 Menschen · Einladung erforderlich</p>
+        </div>
+        <div class="hero-art">
+          <img src="/assets/hero-disco-camping.svg" alt="Retro-Poster mit Diskokugel, Zelt, Lagerfeuer und Boombox" width="820" height="820" />
+        </div>
+        <div class="marquee" aria-hidden="true">
+          <div class="marquee-track">
+            <span>CAMPING</span><i>✦</i><span>DISCO</span><i>✦</i><span>SEE</span><i>✦</i><span>SEETEN-FESTIVAL</span><i>✦</i>
+            <span>CAMPING</span><i>✦</i><span>DISCO</span><i>✦</i><span>SEE</span><i>✦</i><span>SEETEN-FESTIVAL</span><i>✦</i>
           </div>
         </div>
       </section>
 
-      <section id="merkzettel" class="saved-section" aria-labelledby="saved-title">
-        <div class="wrap saved-layout">
-          <div>
-            <p class="kicker">Deine Auswahl</p>
-            <h2 id="saved-title">Merkzettel</h2>
-            <p>
-              Speichere, was dich interessiert. Der Merkzettel bleibt nur in diesem Browser gespeichert und wird nicht an Dritte gesendet.
-            </p>
-            <div class="saved-actions">
-              <button type="button" id="export-saved" class="button button-primary">Als JSON exportieren</button>
-              <label class="button button-outline file-button">
-                JSON importieren
-                <input id="import-saved" type="file" accept="application/json,.json" />
-              </label>
-            </div>
-            <p class="import-message" id="import-message" role="status" aria-live="polite" hidden></p>
-          </div>
-          <div id="saved-list" class="saved-list" aria-live="polite"></div>
+      <section class="facts" aria-label="Festivalinformationen">
+        <div class="fact">
+          <span class="fact-icon fact-icon-yellow">01</span>
+          <div><small>Termin</small><strong id="event-dates">Termin folgt in Kürze</strong></div>
+        </div>
+        <div class="fact">
+          <span class="fact-icon fact-icon-pink">02</span>
+          <div><small>Ort</small><strong id="event-location">Ort wird noch bekannt gegeben</strong></div>
+        </div>
+        <div class="fact">
+          <span class="fact-icon fact-icon-mint">03</span>
+          <div><small>Teilnahme</small><strong id="event-price">Preis folgt</strong></div>
         </div>
       </section>
 
-      <section id="mitmachen" class="join-section" aria-labelledby="join-title">
-        <div class="wrap join-layout">
-          <div>
-            <p class="kicker">Gemeinsam gestalten</p>
-            <h2 id="join-title">Mitmachen</h2>
-          </div>
-          <div class="join-copy">
-            <p>
-              Das Seeten-Festival wächst mit den Menschen, die dabei sind. Ob Idee, Musik, Workshop, helfende Hände oder einfach gute Gesellschaft: Jeder Beitrag macht das Wochenende am Wasser ein Stück besonders.
-            </p>
-            <p class="join-note">
-              Der offizielle Kontaktweg und die Anmeldung werden ergänzt, sobald sie bestätigt sind. Bis dahin sammle deine eigenen Ideen direkt in deinem Merkzettel.
-            </p>
+      <section id="camping" class="feature-section" aria-labelledby="camping-title">
+        <div class="feature feature-mint">
+          <div class="feature-number">01</div>
+          <p class="eyebrow">Draußen schlafen</p>
+          <h2 id="camping-title">Camping<br />am See</h2>
+          <p>
+            Zelt oder Camper, Feuer oder Sternenhimmel. Wir schlafen direkt am Wasser und stehen morgens mit Blick auf den See auf.
+          </p>
+          <ul class="feature-list">
+            <li>Zelt, Wohnwagen oder Camper</li>
+            <li>Lagerfeuer und gemeinsame Abende</li>
+            <li>Anreise und Abreise flexibel planen</li>
+          </ul>
+        </div>
+        <div class="feature feature-pink">
+          <div class="feature-number">02</div>
+          <p class="eyebrow">Nachts laut</p>
+          <h2>Disco<br />unter Sternen</h2>
+          <p>
+            Boombox an, Kugel leuchtet, Bass im Bauch. Wir feiern unter freiem Himmel, bis der See das Licht zurückwirft.
+          </p>
+          <ul class="feature-list">
+            <li>Musik von Oldschool bis Electro</li>
+            <li>Open-Air-Floor direkt am Campingplatz</li>
+            <li>Bring deinen Lieblingssong mit</li>
+          </ul>
+        </div>
+      </section>
+
+      <section id="programm" class="how-section" aria-labelledby="how-title">
+        <div class="wrap">
+          <p class="eyebrow">So läuft es</p>
+          <h2 id="how-title">Drei Schritte bis zum See.</h2>
+          <div class="steps">
+            <article class="step">
+              <span>1</span>
+              <h3>Einladung</h3>
+              <p>Du bekommst von uns per E-Mail einen persönlichen Zugangscode für das Festival.</p>
+            </article>
+            <article class="step">
+              <span>2</span>
+              <h3>Anmelden</h3>
+              <p>Unter <a href="/anmeldung">/anmeldung</a> meldest du dich mit E-Mail und Code an und gibst deine Teilnahme an.</p>
+            </article>
+            <article class="step">
+              <span>3</span>
+              <h3>Daten abrufen</h3>
+              <p>Danach findest du dort alle bestätigten Infos zu Anfahrt, Camping, Programm und Ablauf.</p>
+            </article>
           </div>
         </div>
       </section>
+
+      <section class="lower-cta" aria-labelledby="cta-title">
+        <div>
+          <p class="eyebrow eyebrow-light">Bereit für den See?</p>
+          <h2 id="cta-title">Pack dein Zelt.<br />Wir bringen die Kugel.</h2>
+        </div>
+        <div class="lower-cta-actions">
+          <a class="btn btn-yellow btn-large" href="/anmeldung">Jetzt anmelden <span aria-hidden="true">→</span></a>
+          <p>Du hast noch keinen Code? Melde dich bei einer Person aus dem Orga-Team.</p>
+        </div>
+      </section>
+      <p class="event-note" id="event-note">Termin und Ort werden noch bekannt gegeben.</p>
     </main>
 
     <footer class="site-footer">
-      <div class="wrap footer-inner">
-        <p><strong>Seeten-Festival</strong> · Ein Fest am Wasser.</p>
-        <p><a href="#top">Nach oben</a></p>
+      <div class="footer-inner">
+        <a class="brand brand-footer" href="/">
+          <img src="/icon.svg" alt="" width="30" height="30" />
+          <span>Seeten-Festival</span>
+        </a>
+        <nav aria-label="Rechtliches">
+          <a href="/impressum">Impressum</a>
+          <a href="/datenschutz">Datenschutz</a>
+          <a href="/admin">Admin</a>
+        </nav>
+        <p>Ein Fest am Wasser für rund 100 Menschen.</p>
       </div>
     </footer>
 
-    <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-title">
-      <form id="editor-form" method="dialog">
-        <div class="dialog-head">
-          <h2 id="editor-title">Eigenen Programmpunkt hinzufügen</h2>
-          <button type="button" class="icon-button" id="close-editor" aria-label="Dialog schließen">×</button>
-        </div>
-        <div class="form-grid">
-          <label class="field field-wide">
-            <span>Titel *</span>
-            <input name="title" required maxlength="80" />
-          </label>
-          <label class="field">
-            <span>Tag</span>
-            <input name="day" maxlength="40" placeholder="z. B. Tag 1" />
-          </label>
-          <label class="field">
-            <span>Uhrzeit</span>
-            <input name="time" maxlength="40" placeholder="z. B. 18:30" />
-          </label>
-          <label class="field">
-            <span>Kategorie *</span>
-            <input name="category" required maxlength="40" placeholder="z. B. Musik" />
-          </label>
-          <label class="field">
-            <span>Ort</span>
-            <input name="place" maxlength="80" placeholder="z. B. Uferbühne" />
-          </label>
-          <label class="field field-wide">
-            <span>Beschreibung</span>
-            <textarea name="description" rows="3" maxlength="240"></textarea>
-          </label>
-        </div>
-        <p class="form-error" id="form-error" role="alert" hidden></p>
-        <div class="dialog-actions">
-          <button type="button" class="button button-quiet" id="cancel-editor">Abbrechen</button>
-          <button type="submit" class="button button-primary" id="save-editor">Hinzufügen</button>
-        </div>
+    <dialog id="banner-popup" class="banner-popup" aria-labelledby="banner-title">
+      <button type="button" class="banner-close" id="banner-close" aria-label="Banner schließen">×</button>
+      <div class="banner-badge" aria-hidden="true">✦</div>
+      <p class="eyebrow">Dein Zugang</p>
+      <h2 id="banner-title">Schon eingeladen?</h2>
+      <p class="banner-copy">Melde dich mit deiner E-Mail-Adresse und deinem Code an und rufe deine Festivaldaten ab.</p>
+      <form id="banner-form" novalidate>
+        <label class="field">
+          <span>E-Mail-Adresse</span>
+          <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
+        </label>
+        <label class="field">
+          <span>Zugangscode</span>
+          <input name="code" type="text" autocomplete="one-time-code" required placeholder="XXXX-XXXX-XXXX" autocapitalize="characters" spellcheck="false" />
+        </label>
+        <p class="alert alert-error" id="banner-error" role="alert" hidden></p>
+        <button type="submit" class="btn btn-pink banner-submit" id="banner-submit">Daten abrufen <span aria-hidden="true">→</span></button>
       </form>
+      <p class="banner-hint">Noch kein Code? Wende dich an eine Person aus dem Orga-Team.</p>
     </dialog>
   </body>
 </html>
