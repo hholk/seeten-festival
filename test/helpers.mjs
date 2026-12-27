@@ -20,6 +20,11 @@ export async function makeHarness(options = {}) {
     cfVerifier: options.cfVerifier,
     secureCookies: Boolean(options.secureCookies),
     sendMail: options.sendMail === false ? null : (options.sendMail ?? (async (mail) => { sentEmails.push(mail); })),
+    googleVerifier: options.googleVerifier,
+    fetchImpl: options.fetchImpl,
+    googleOAuthClientId: options.googleOAuthClientId ?? "",
+    googleOAuthClientSecret: options.googleOAuthClientSecret ?? "",
+    googleOAuthRedirectUri: options.googleOAuthRedirectUri ?? "",
     now: options.now,
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -27,6 +32,7 @@ export async function makeHarness(options = {}) {
   const base = `http://127.0.0.1:${port}`;
   return {
     base,
+    port,
     dir,
     server,
     sentEmails,
@@ -38,6 +44,33 @@ export async function makeHarness(options = {}) {
 }
 
 export async function request(base, path, { method = "GET", body, headers = {}, cookie, origin = TEST_ORIGIN } = {}) {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    redirect: "manual",
+    headers: {
+      accept: "application/json",
+      ...(origin ? { origin } : {}),
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...(cookie ? { cookie } : {}),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let data = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = text;
+  }
+  return { response, data, status: response.status, headers: response.headers };
+}
+
+export async function requestWithCookies(base, path, { method = "GET", body, headers = {}, cookies = {}, origin = TEST_ORIGIN } = {}) {
+  const cookie = Object.entries(cookies)
+    .filter(([, value]) => value !== undefined && value !== null && value !== "")
+    .map(([name, value]) => `${name}=${value}`)
+    .join("; ");
   const response = await fetch(`${base}${path}`, {
     method,
     redirect: "manual",

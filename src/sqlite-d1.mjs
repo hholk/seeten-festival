@@ -1,9 +1,16 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MIGRATION_PATH = resolve(fileURLToPath(new URL("../migrations/0001_init.sql", import.meta.url)));
+const MIGRATIONS_DIR = resolve(fileURLToPath(new URL("../migrations/", import.meta.url)));
+
+export function loadMigrationFiles() {
+  return readdirSync(MIGRATIONS_DIR)
+    .filter((name) => /^\d+_.+\.sql$/.test(name))
+    .sort()
+    .map((name) => ({ name, path: resolve(MIGRATIONS_DIR, name) }));
+}
 
 class SqliteD1Statement {
   constructor(sqlite, sql, params = []) {
@@ -36,7 +43,9 @@ export function openSqliteD1(databasePath = ":memory:") {
   if (databasePath !== ":memory:") mkdirSync(dirname(resolve(databasePath)), { recursive: true });
   const sqlite = new DatabaseSync(databasePath);
   sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
-  sqlite.exec(readFileSync(MIGRATION_PATH, "utf8"));
+  for (const migration of loadMigrationFiles()) {
+    sqlite.exec(readFileSync(migration.path, "utf8"));
+  }
   return {
     sqlite,
     prepare(sql) {

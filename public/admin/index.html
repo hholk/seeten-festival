@@ -30,6 +30,21 @@
         <p class="eyebrow">Zugriff</p>
         <h1>Kein Adminzugang</h1>
         <p id="admin-denied-text">Du bist angemeldet, aber für dieses Konto ist keine Adminrolle eingerichtet.</p>
+        <p class="hint">Melde dich mit deinem freigeschalteten Google-Konto an. Alternativ funktioniert weiterhin der Zugang über Cloudflare Access.</p>
+        <div class="row-actions">
+          <a class="btn btn-pink" id="google-login-button" href="/admin/api/auth/google/start">Mit Google anmelden <span aria-hidden="true">→</span></a>
+          <button type="button" class="btn btn-outline btn-small" id="google-login-retry" hidden>Google-Login erneut versuchen</button>
+          <button type="button" class="btn btn-outline btn-small" id="admin-logout-button" hidden>Admin abmelden</button>
+        </div>
+        <form id="admin-invite-login-form" class="section-gap-sm" novalidate>
+          <div class="inline-actions">
+            <label class="field field-grow">
+              <span>Admin-Einmal-Link einlösen</span>
+              <input name="url" type="url" required placeholder="https://…/admin?invite=…" />
+            </label>
+            <button type="submit" class="btn btn-outline btn-small">Link einlösen</button>
+          </div>
+        </form>
         <a class="btn btn-outline" href="/">Zur Startseite</a>
       </div>
       <div id="admin-app" hidden>
@@ -46,6 +61,10 @@
           <button type="button" class="tab" data-tab="guests" role="tab" aria-selected="false">Anmeldungen</button>
           <button type="button" class="tab" data-tab="invitations" role="tab" aria-selected="false">Einladungen</button>
           <button type="button" class="tab" data-tab="event" role="tab" aria-selected="false">Festivaldaten</button>
+          <button type="button" class="tab" data-tab="content" role="tab" aria-selected="false">Inhalte &amp; Fotos</button>
+          <button type="button" class="tab" data-tab="answers" role="tab" aria-selected="false">Antworten</button>
+          <button type="button" class="tab" data-tab="todos" role="tab" aria-selected="false">Todos</button>
+          <button type="button" class="tab" data-tab="newsletter" role="tab" aria-selected="false">Newsletter</button>
           <button type="button" class="tab" data-tab="team" role="tab" aria-selected="false">Team</button>
         </div>
 
@@ -193,7 +212,7 @@
                 </label>
                 <label class="field">
                   <span>Halle / Bereich</span>
-                  <input name="locationDetail" type="text" maxlength="160" placeholder="Linker Teil der Halle · wetterunabhängig" />
+                  <input name="locationDetail" type="text" maxlength="160" placeholder="Linker Teil der Halle (nördlich) · Party-Location · wetterunabhängig" />
                 </label>
                 <label class="field">
                   <span>Kapazität</span>
@@ -232,6 +251,214 @@
           </div>
         </section>
 
+        <section class="admin-pane" id="pane-content" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Seiteninhalte bearbeiten</h2>
+              <p>Änderungen erscheinen nach dem Speichern auf der Landingpage bzw. im Gästebereich. Formatierte Texte werden serverseitig auf erlaubte Tags beschränkt (kein HTML/Skripte). Bilder werden nur als https-URL gespeichert und nicht hochgeladen.</p>
+            <form id="content-form" novalidate>
+              <div class="field field-wide">
+                <span id="content-landing_hero-label">Landingpage · Hero-Claim</span>
+                <div class="rte-toolbar" data-for="content-landing_hero" role="toolbar" aria-label="Formatierung Hero-Claim"></div>
+                <div class="rte-editor" id="content-landing_hero" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Hero-Claim"></div>
+              </div>
+              <div class="field field-wide">
+                <span>Landingpage · Camping-Text</span>
+                <div class="rte-toolbar" data-for="content-landing_camp" role="toolbar" aria-label="Formatierung Camping-Text"></div>
+                <div class="rte-editor" id="content-landing_camp" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Camping-Text"></div>
+              </div>
+              <div class="field field-wide">
+                <span>Landingpage · Hinweis unten</span>
+                <div class="rte-toolbar" data-for="content-landing_disclaimer" role="toolbar" aria-label="Formatierung Hinweis"></div>
+                <div class="rte-editor" id="content-landing_disclaimer" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Hinweis unten"></div>
+              </div>
+              <div class="field field-wide">
+                <span>Gästebereich · Willkommenstitel</span>
+                <div class="rte-toolbar" data-for="content-guests_welcome" role="toolbar" aria-label="Formatierung Willkommenstitel"></div>
+                <div class="rte-editor" id="content-guests_welcome" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Willkommenstitel"></div>
+              </div>
+              <div class="field field-wide">
+                <span>Gästebereich · Einleitung Anmeldung</span>
+                <div class="rte-toolbar" data-for="content-guests_info" role="toolbar" aria-label="Formatierung Einleitung"></div>
+                <div class="rte-editor" id="content-guests_info" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Einleitung Anmeldung"></div>
+              </div>
+              <div class="field field-wide">
+                <span>Bild über URL einfügen <small>(https, erscheint im gewählten Textblock)</small></span>
+                <div id="content-image-form" class="inline-actions">
+                  <label class="field field-grow">
+                    <span>Bild-URL</span>
+                    <input name="url" type="url" placeholder="https://…/bild.jpg" />
+                  </label>
+                  <label class="field field-grow">
+                    <span>Alt-Text</span>
+                    <input name="alt" type="text" maxlength="160" />
+                  </label>
+                  <label class="field">
+                    <span>Ziel</span>
+                    <select name="target">
+                      <option value="landing_camp">Landing · Camping</option>
+                      <option value="landing_hero">Landing · Hero</option>
+                      <option value="guests_info">Gäste · Einleitung</option>
+                    </select>
+                  </label>
+                  <button class="btn btn-outline btn-small" type="button" id="content-image-insert">Bild einfügen</button>
+                </div>
+                <p class="alert" id="image-message" role="status" hidden></p>
+              </div>
+              <p class="alert" id="content-message" role="status" hidden></p>
+              <div class="form-actions">
+                <button class="btn btn-yellow" type="submit">Inhalte speichern</button>
+              </div>
+            </form>
+          </div>
+          <div class="panel">
+            <h2>Google-Fotos-Album</h2>
+            <p>Link zu einem geteilten Google-Fotos-Album (<span class="mono">photos.app.goo.gl</span> oder <span class="mono">google.com</span>). Wird öffentlich nur angezeigt, wenn ein gültiger Link gesetzt ist.</p>
+            <form id="photo-album-form" novalidate>
+              <div class="form-grid">
+                <label class="field field-wide">
+                  <span>Album-Link (https)</span>
+                  <input name="url" type="url" placeholder="https://photos.app.goo.gl/…" />
+                </label>
+                <label class="field field-wide">
+                  <span>Anzeigetitel</span>
+                  <input name="title" type="text" maxlength="120" placeholder="Google-Fotos-Album" />
+                </label>
+              </div>
+              <p class="alert" id="photo-album-message" role="status" hidden></p>
+              <div class="form-actions">
+                <button class="btn btn-yellow" type="submit">Album-Link speichern</button>
+              </div>
+            </form>
+            <div class="photo-album-preview" id="photo-album-preview" hidden>
+              <p class="hint">Aktuelle Vorschau</p>
+              <a id="photo-album-preview-link" class="photo-album-preview-link" href="#" target="_blank" rel="noopener noreferrer"></a>
+              <p class="hint" id="photo-album-preview-url"></p>
+            </div>
+          </div>
+        </section>
+
+        <section class="admin-pane" id="pane-answers" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Alle Antworten</h2>
+            <p>Vollständige Übersicht aller Gästeantworten, gruppiert nach E-Mail-Adresse.</p>
+            <div class="table-toolbar">
+              <input type="search" id="answers-search" placeholder="Nach E-Mail, Name, Status oder Notiz filtern …" />
+              <select id="answers-filter-status" aria-label="Nach Antwortstatus filtern">
+                <option value="all">Alle Status</option>
+                <option value="zugesagt">Nur Zusagen</option>
+                <option value="noch_offen">Noch offen</option>
+                <option value="abgesagt">Absagen</option>
+                <option value="widerrufen">Widerrufen</option>
+              </select>
+              <button type="button" class="btn btn-outline btn-small" id="answers-refresh">Aktualisieren</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>E-Mail</th><th>Name</th><th>Teilnahme</th><th>Schlafen</th><th>Essen</th><th>An-/Abreise</th><th>Notizen</th><th>Eingegangen / Datenschutz</th></tr></thead>
+                <tbody id="answers-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="admin-pane" id="pane-todos" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Todo-Board</h2>
+            <p>Insights und offene Aufgaben als Karten. Karte anklicken für Details.</p>
+            <div class="row-actions section-gap-sm">
+              <button type="button" class="btn btn-pink btn-small" id="todo-new">Neues Todo</button>
+            </div>
+            <form id="todo-form" novalidate>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Was? *</span>
+                  <input name="title" type="text" maxlength="160" required />
+                </label>
+                <label class="field">
+                  <span>Wer?</span>
+                  <input name="assignee" type="text" maxlength="80" placeholder="Name oder Team" />
+                </label>
+                <label class="field">
+                  <span>Wann?</span>
+                  <input name="due_date" type="date" />
+                </label>
+                <label class="field">
+                  <span>Status</span>
+                  <select name="status">
+                    <option value="open">Offen</option>
+                    <option value="doing">In Arbeit</option>
+                    <option value="done">Erledigt</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Priorität</span>
+                  <select name="priority">
+                    <option value="low">Niedrig</option>
+                    <option value="medium" selected>Mittel</option>
+                    <option value="high">Hoch</option>
+                    <option value="urgent">Dringend</option>
+                  </select>
+                </label>
+                <label class="field field-wide">
+                  <span>Mehr Details</span>
+                  <textarea name="details" maxlength="2000" rows="2"></textarea>
+                </label>
+              </div>
+              <p class="alert" id="todo-message" role="status" hidden></p>
+              <div class="form-actions">
+                <button class="btn btn-pink" type="submit">Todo-Karte anlegen</button>
+              </div>
+            </form>
+          </div>
+          <div class="todo-board" id="todo-board"></div>
+        </section>
+
+        <section class="admin-pane" id="pane-newsletter" role="tabpanel" hidden>
+          <div class="panel">
+            <h2>Newsletter erstellen</h2>
+            <p id="newsletter-recipient-hint">Empfänger werden geladen …</p>
+            <form id="newsletter-form" novalidate>
+              <div class="form-grid">
+                <label class="field field-wide">
+                  <span>Betreff *</span>
+                  <input name="subject" type="text" maxlength="200" required />
+                </label>
+                <label class="field">
+                  <span>Empfängerkreis</span>
+                  <select name="audience">
+                    <option value="all">Alle aktiven Einladungen mit E-Mail</option>
+                    <option value="registered">Nur mit Login / Registrierung</option>
+                    <option value="accepted">Nur zugesagt</option>
+                  </select>
+                </label>
+                <label class="field field-wide">
+                  <span>Text *</span>
+                  <textarea name="text" maxlength="20000" rows="6" required placeholder="Nachricht an die Gäste …"></textarea>
+                </label>
+                <label class="field field-wide">
+                  <span>Optionaler HTML-Inhalt (wird sicher gefiltert)</span>
+                  <textarea name="html" maxlength="24000" rows="4" placeholder="<p>Formatierter Text …</p>"></textarea>
+                </label>
+              </div>
+              <p class="alert" id="newsletter-message" role="status" hidden></p>
+              <div class="form-actions">
+                <button class="btn btn-outline" type="button" id="newsletter-preview-button">Vorschau</button>
+                <button class="btn btn-pink" type="submit">Newsletter senden</button>
+              </div>
+            </form>
+            <div class="newsletter-preview" id="newsletter-preview" hidden></div>
+          </div>
+          <div class="panel">
+            <h2>Versand-Historie</h2>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Zeit</th><th>Betreff</th><th>Empfänger</th><th>Gesendet</th><th>Fehler</th><th>Von</th></tr></thead>
+                <tbody id="newsletter-log-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <section class="admin-pane" id="pane-team" role="tabpanel" hidden>
           <div class="panel">
             <h2>Team</h2>
@@ -245,8 +472,31 @@
                 <button class="btn btn-pink" type="submit">Admin einrichten</button>
               </div>
             </form>
+            <form id="admin-from-registration-form" novalidate hidden>
+              <div class="inline-actions">
+                <label class="field field-grow">
+                  <span>Angemeldeten Gast per E-Mail zum Admin machen</span>
+                  <input name="email" type="email" required placeholder="gast@beispiel.de" />
+                </label>
+                <button class="btn btn-yellow" type="submit">Gast zum Admin machen</button>
+              </div>
+            </form>
+            <form id="admin-invite-link-form" novalidate hidden>
+              <div class="inline-actions">
+                <label class="field field-grow">
+                  <span>Admin ohne Google-Login freischalten (Einmal-Link, 15 Min.)</span>
+                  <input name="email" type="email" required placeholder="admin@beispiel.de" />
+                </label>
+                <button class="btn btn-mint" type="submit">Einmal-Link erzeugen</button>
+              </div>
+            </form>
             <p class="hint" id="team-readonly" hidden>Nur der Owner kann weitere Admins einrichten.</p>
             <p class="alert" id="team-message" role="status" hidden></p>
+            <div class="code-box" id="admin-invite-link-box" hidden>
+              <small>Admin-Einmal-Link</small>
+              <strong id="admin-invite-link-value"></strong>
+              <p class="hint" id="admin-invite-link-meta"></p>
+            </div>
             <div class="table-wrap section-gap">
               <table>
                 <thead><tr><th>E-Mail</th><th>Rolle</th><th>Status</th><th>Eingerichtet</th><th>Aktion</th></tr></thead>
@@ -256,11 +506,30 @@
             <div class="panel panel-mint section-gap">
               <h3>Wichtig für Cloudflare Access</h3>
               <p>Die Cloudflare-Access-Anwendung „Seeten Festival Admin“ akzeptiert E-Mail-Einmalcodes. Die eigentliche Adminrolle wird erst in der App geprüft. Entziehst du eine Rolle hier, verliert die Person sofort den Zugriff auf alle Admin-Daten.</p>
+              <p>Zusätzlich kann sich jeder aktive Admin über „Mit Google anmelden“ per Google-Konto anmelden. Der Zugang wird nur gewährt, wenn die E-Mail-Adresse hier als aktive Adminrolle hinterlegt ist.</p>
             </div>
           </div>
         </section>
       </div>
     </main>
+    <dialog id="todo-dialog" class="banner-popup" aria-labelledby="todo-dialog-title">
+      <button type="button" class="banner-close" id="todo-dialog-close" aria-label="Schließen">×</button>
+      <h2 id="todo-dialog-title">Todo-Details</h2>
+      <form id="todo-edit-form" novalidate>
+        <div class="form-grid">
+          <label class="field field-wide"><span>Titel</span><input name="title" maxlength="160" required /></label>
+          <label class="field"><span>Wer</span><input name="assignee" maxlength="80" /></label>
+          <label class="field"><span>Fällig</span><input name="due_date" type="date" /></label>
+          <label class="field"><span>Status</span><select name="status"><option value="open">Offen</option><option value="doing">In Arbeit</option><option value="done">Erledigt</option></select></label>
+          <label class="field"><span>Priorität</span><select name="priority"><option value="low">Niedrig</option><option value="medium">Mittel</option><option value="high">Hoch</option><option value="urgent">Dringend</option></select></label>
+          <label class="field field-wide"><span>Details</span><textarea name="details" maxlength="2000" rows="4"></textarea></label>
+        </div>
+        <div class="form-actions">
+          <button type="button" class="btn btn-quiet" id="todo-delete">Löschen</button>
+          <button type="submit" class="btn btn-yellow">Speichern</button>
+        </div>
+      </form>
+    </dialog>
     <footer class="site-footer"><div class="footer-inner"><p>Seeten-Festival · Admin</p><nav><a href="/">Startseite</a><a href="/impressum">Impressum</a><a href="/datenschutz">Datenschutz</a></nav></div></footer>
   </body>
 </html>

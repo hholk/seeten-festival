@@ -1,3 +1,5 @@
+import { sanitizeRichText } from "./html-sanitizer.mjs";
+
 export function getMailProvider(env = {}) {
   if (typeof env.sendMail === "function") return "custom";
   if (env.STALWART_URL && env.STALWART_USER && env.STALWART_PASSWORD) return "stalwart";
@@ -77,9 +79,18 @@ export async function sendLoginCodeEmail(env, { to, code, event, appOrigin }) {
     appOrigin,
   });
 
+  return sendMailMessage(env, provider, { to, from, code, message });
+}
+
+async function sendMailMessage(env, provider, { to, from, code = undefined, message }) {
+
   if (provider === "custom") {
-    await env.sendMail({ to, from, code, ...message });
-    return { ok: true, provider };
+    try {
+      await env.sendMail({ to, from, ...(code !== undefined ? { code } : {}), ...message });
+      return { ok: true, provider };
+    } catch (error) {
+      return { ok: false, provider, error: error?.message || "Custom mail send failed" };
+    }
   }
 
   if (provider === "stalwart") {
@@ -150,6 +161,137 @@ export async function sendLoginCodeEmail(env, { to, code, event, appOrigin }) {
   }
 
   return { ok: false, provider: "none", error: "Kein E-Mail-Anbieter konfiguriert." };
+}
+
+// CSP-safe body markup (no inline styles, no style attributes): used both for the
+// e-mail HTML and for the in-app preview that renders inside the site's CSP.
+export function buildNewsletterBodyHtml({ text = "", html = "" } = {}) {
+  const sanitizedHtml = html ? sanitizeRichText(html, { maxLength: 24000 }) : "";
+  if (sanitizedHtml) return sanitizedHtml;
+  return String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split(/\n{2,}/)
+    .filter((paragraph) => paragraph.trim())
+    .map((paragraph) => `<p>${escapeHtml(paragraph).replace(/\n/g, "<br />")}</p>`)
+    .join("");
+}
+
+function wrapNewsletterHtml({ bodyHtml, eventName, appOrigin, subject, recipientName }) {
+  const safeName = escapeHtml(eventName);
+  const safeSubject = escapeHtml(subject);
+  const greeting = recipientName ? `Hallo ${escapeHtml(recipientName)},` : "Hallo!";
+  const siteUrl = appOrigin ? escapeHtml(String(appOrigin).replace(/\/+$/, "")) : "https://seeten-festival.hholk.de";
+  return `<!doctype html>
+<html lang="de">
+  <body style="margin:0;padding:24px;background:#fff8ea;color:#0a286f;font-family:system-ui,-apple-system,sans-serif;">
+    <div style="max-width:560px;margin:0 auto;background:#ffffff;border:2px solid #0a286f;border-radius:18px;padding:28px;">
+      <p style="margin:0 0 8px;color:#c92268;font-size:12px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;">${safeName}</p>
+      <h1 style="margin:0 0 14px;font-size:24px;line-height:1.15;color:#0a286f;">${safeSubject}</h1>
+      <p style="margin:0 0 16px;color:#3c4f7a;font-size:15px;line-height:1.5;">${greeting}</p>
+      <div style="color:#3c4f7a;font-size:15px;line-height:1.55;">${bodyHtml}</div>
+      <hr style="border:0;border-top:1px solid rgba(10,40,111,0.14);margin:22px 0;" />
+      <p style="margin:0;color:#3c4f7a;font-size:13px;line-height:1.5;">
+        <a href="${siteUrl}/anmeldung" style="color:#103a9e;font-weight:700;">Zum Gästebereich</a>
+      </p>
+    </div>
+  </body>
+</html>`;
+}
+
+/**
+ * Builds a newsletter email. `html` is optional rich-text (sanitized server-side with
+ * the same allowlist as page content); when absent the plain-text body is escaped.
+ */
+export function buildNewsletterEmail({
+  subject,
+  text,
+  html = "",
+  eventName = "Seeten-Festival",
+  appOrigin = "",
+  recipientName = "",
+}) {
+  const cleanSubject = String(subject ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 200) || "Neuigkeiten vom Seeten-Festival";
+  const cleanText = String(text ?? "").replace(/\r\n?/g, "\n").trim().slice(0, 20000);
+  const bodyHtml = buildNewsletterBodyHtml({ text: cleanText, html });
+  const plainText = cleanText || "Es gibt Neuigkeiten vom Seeten-Festival. Schau gern im Gästebereich vorbei.";
+  const personalizedText = recipientName ? `Hallo ${recipientName},\n\n${plainText}` : plainText;
+  return {
+    subject: cleanSubject,
+    text: personalizedText,
+    html: wrapNewsletterHtml({
+      bodyHtml,
+      eventName,
+      appOrigin,
+      subject: cleanSubject,
+      recipientName: String(recipientName ?? "").trim().slice(0, 80),
+    }),
+  };
+}
+
+/**
+ * Sends the newsletter to all recipients via the configured provider.
+ * Recipients are processed in small sequential batches; within a batch sends run
+ * concurrently. One failed recipient never aborts the remaining sends.
+ */
+export async function sendNewsletterEmail(
+  env,
+  { subject, text, html = "", recipients = [], eventName = "Seeten-Festival", appOrigin = "", batchSize = 10 },
+) {
+  const provider = getMailProvider(env);
+  const from = env.MAIL_FROM || "Seeten-Festival <einladung@hholk.de>";
+  const normalizedRecipients = [];
+  const seen = new Set();
+  for (const entry of recipients) {
+    const rawEmail = typeof entry === "string" ? entry : entry?.email;
+    const email = String(rawEmail ?? "").trim().toLowerCase();
+    if (!email || seen.has(email)) continue;
+    seen.add(email);
+    normalizedRecipients.push({ email, name: typeof entry === "object" && entry ? String(entry.name ?? "") : "" });
+  }
+  if (provider === "none") {
+    return {
+      ok: false,
+      provider,
+      total: normalizedRecipients.length,
+      sent: 0,
+      failed: normalizedRecipients.length,
+      failures: normalizedRecipients.map((r) => ({ to: r.email, error: "Kein E-Mail-Anbieter konfiguriert." })),
+      error: "Kein E-Mail-Anbieter konfiguriert.",
+    };
+  }
+  const size = Math.max(1, Math.min(25, Number.parseInt(batchSize, 10) || 10));
+  let sent = 0;
+  const failures = [];
+  for (let offset = 0; offset < normalizedRecipients.length; offset += size) {
+    const batch = normalizedRecipients.slice(offset, offset + size);
+    const results = await Promise.all(
+      batch.map(async (recipient) => {
+        const message = buildNewsletterEmail({
+          subject,
+          text,
+          html,
+          eventName,
+          appOrigin,
+          recipientName: recipient.name,
+        });
+        const result = await sendMailMessage(env, provider, { to: recipient.email, from, message });
+        return { ...result, to: recipient.email };
+      }),
+    );
+    for (const result of results) {
+      if (result.ok) sent += 1;
+      else failures.push({ to: result.to, error: String(result.error || "Versand fehlgeschlagen").slice(0, 240) });
+    }
+  }
+  return {
+    ok: failures.length === 0,
+    provider,
+    total: normalizedRecipients.length,
+    sent,
+    failed: failures.length,
+    failures,
+  };
 }
 
 function parseMailbox(address) {

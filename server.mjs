@@ -4,6 +4,7 @@ import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { handleApiRequest, securityHeaders } from "./src/app.mjs";
 import { CfAccessVerifier } from "./src/cf-access-web.mjs";
+import { GoogleOidcVerifier } from "./src/google-oidc.mjs";
 import { openSqliteD1 } from "./src/sqlite-d1.mjs";
 import { isStrongEnoughSecret } from "./src/web-security.mjs";
 
@@ -91,6 +92,11 @@ export function createApp({
   secureCookies = false,
   trustProxy = false,
   sendMail = null,
+  googleVerifier = null,
+  fetchImpl = null,
+  googleOAuthClientId = "",
+  googleOAuthClientSecret = "",
+  googleOAuthRedirectUri = "",
   now = () => Date.now(),
 } = {}) {
   if (!isStrongEnoughSecret(sessionSecret) || !isStrongEnoughSecret(codePepper)) {
@@ -105,9 +111,19 @@ export function createApp({
     APP_ORIGIN: allowedOrigins.join(","),
     COOKIE_SECURE: String(Boolean(secureCookies)),
     TRUST_PROXY: String(Boolean(trustProxy)),
+    GOOGLE_OAUTH_CLIENT_ID: googleOAuthClientId,
+    GOOGLE_OAUTH_CLIENT_SECRET: googleOAuthClientSecret,
+    GOOGLE_OAUTH_REDIRECT_URI: googleOAuthRedirectUri,
     ...(sendMail ? { sendMail } : {}),
   };
   const verifier = cfVerifier ?? new CfAccessVerifier({ teamDomain: "", audience: "", now });
+  const oauthVerifier =
+    googleVerifier ??
+    new GoogleOidcVerifier({
+      clientId: googleOAuthClientId,
+      fetchImpl: fetchImpl ?? globalThis.fetch,
+      now,
+    });
 
   const server = http.createServer(async (request, response) => {
     try {
@@ -120,7 +136,7 @@ export function createApp({
       const pathname = (request.url ?? "/").split(/[?#]/, 1)[0];
       if (pathname.startsWith("/api/") || pathname === "/admin/api" || pathname.startsWith("/admin/api/")) {
         const webReq = await nodeToWebRequest(request, allowedOrigins[0] || `http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
-        const webRes = await handleApiRequest(webReq, env, { cfVerifier: verifier, now });
+        const webRes = await handleApiRequest(webReq, env, { cfVerifier: verifier, googleVerifier: oauthVerifier, now });
         if (webRes) {
           await sendWebResponse(response, webRes, method === "HEAD");
           return;
@@ -208,6 +224,9 @@ export function loadConfigFromEnv(env = process.env) {
     allowedOrigins,
     secureCookies,
     trustProxy: env.TRUST_PROXY === "true",
+    googleOAuthClientId: env.GOOGLE_OAUTH_CLIENT_ID || "",
+    googleOAuthClientSecret: env.GOOGLE_OAUTH_CLIENT_SECRET || "",
+    googleOAuthRedirectUri: env.GOOGLE_OAUTH_REDIRECT_URI || "",
   };
 }
 
@@ -218,6 +237,7 @@ if (process.argv[1]?.endsWith("server.mjs")) {
     process.exit(1);
   }
   const verifier = new CfAccessVerifier({ teamDomain: config.cfTeamDomain, audience: config.cfAudience });
+  const oauthVerifier = new GoogleOidcVerifier({ clientId: config.googleOAuthClientId });
   const localServer = createApp({
     databasePath: config.databasePath,
     sessionSecret: config.sessionSecret,
@@ -227,6 +247,10 @@ if (process.argv[1]?.endsWith("server.mjs")) {
     allowedOrigins: config.allowedOrigins,
     secureCookies: config.secureCookies,
     trustProxy: config.trustProxy,
+    googleVerifier: oauthVerifier,
+    googleOAuthClientId: config.googleOAuthClientId,
+    googleOAuthClientSecret: config.googleOAuthClientSecret,
+    googleOAuthRedirectUri: config.googleOAuthRedirectUri,
   });
   localServer.listen(config.port, config.host, () => {
     console.log(`Seeten-Festival läuft auf http://${config.host}:${config.port}`);

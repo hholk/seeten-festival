@@ -5,6 +5,42 @@ function setText(selector, value) {
   if (element && value) element.textContent = value;
 }
 
+// Server-sanitized rich text (allowlist in src/html-sanitizer.mjs). Never inject raw
+// input from the client; content from /api/content was sanitized before storage.
+function setRich(selector, html) {
+  const element = $(selector);
+  if (element && typeof html === "string" && html.trim()) element.innerHTML = html;
+}
+
+function applyPhotoAlbum(album) {
+  const section = $("#photo-album-section");
+  const link = $("#photo-album-link");
+  if (!section || !link) return;
+  if (!album || !album.url) {
+    section.hidden = true;
+    link.removeAttribute("href");
+    return;
+  }
+  link.href = album.url;
+  section.hidden = false;
+}
+
+async function loadContent() {
+  try {
+    const response = await fetch("/api/content", { headers: { accept: "application/json" } });
+    if (!response.ok) return;
+    const { content, photoAlbum } = await response.json();
+    if (content) {
+      setRich("#hero-claim", content.landing_hero);
+      setRich("#landing-camp-copy", content.landing_camp);
+      setRich("#event-note", content.landing_disclaimer);
+    }
+    applyPhotoAlbum(photoAlbum);
+  } catch {
+    // Static fallback copy remains visible.
+  }
+}
+
 async function loadEvent() {
   try {
     const response = await fetch("/api/event", { headers: { accept: "application/json" } });
@@ -31,6 +67,7 @@ async function loadEvent() {
 }
 
 loadEvent();
+loadContent();
 
 const popup = $("#banner-popup");
 const requestForm = $("#banner-request-form");

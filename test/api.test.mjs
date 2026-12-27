@@ -15,6 +15,9 @@ test("öffentliche Eventdaten enthalten Termin, Ort, keine Preise und keine priv
     assert.equal(data.event.name, "Seeten-Festival");
     assert.match(data.event.dates, /29\. Juli.*1\. August 2027/);
     assert.match(data.event.location, /Remseder Straße 21/);
+    assert.match(data.event.locationDetail, /Linker Teil der Halle \(nördlich\).*Party-Location/);
+    assert.match(data.event.description, /linke, nördliche Hallenteil als wetterfeste Party-Location/);
+    assert.match(data.event.publicNote, /Party-Location.*linke, nördliche Hallenteil/);
     assert.equal("price" in data.event, false);
     assert.equal("privateInfo" in data.event, false);
     assert.equal("contactEmail" in data.event, false);

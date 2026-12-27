@@ -68,7 +68,7 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
     adminEmail: "owner@example.test",
     cfVerifier: verifier,
-    allowedOrigins: ["http://127.0.0.1:4173"],
+    allowedOrigins: ["http://127.0.0.1:4173", "http://localhost:4173"],
     secureCookies: false,
   });
   await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
@@ -80,7 +80,7 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
     adminEmail: "owner@example.test",
     cfVerifier: verifier,
-    allowedOrigins: [`http://127.0.0.1:${port}`, "http://127.0.0.1:4173"],
+    allowedOrigins: [`http://127.0.0.1:${port}`, "http://127.0.0.1:4173", "http://localhost:4173"],
     secureCookies: false,
     sendMail: async (mail) => { sentEmails.push(mail); },
   });
@@ -98,8 +98,20 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     assert.match(await page.locator("#hero-title").innerText(), /SEETEN/);
     assert.equal(await page.locator(".hero-art img").count(), 1);
     assert.equal(await page.locator(".aerial-frame img").count(), 1);
+    assert.equal(await page.locator('.weekend-art img[src="/assets/kalender-langes-wochenende.svg"]').count(), 1);
+    assert.match(await page.locator(".weekend-art img").getAttribute("alt"), /29\. Juli bis 1\. August 2027/);
+    assert.equal(await page.locator(".aerial-highlight").count(), 1);
+    assert.match(await page.locator(".aerial-pin").innerText(), /Linker Teil · Party-Location/);
+    assert.match(await page.locator("#location").innerText(), /Party-Location/i);
+    assert.match(await page.locator("#location").innerText(), /links, wenn man davorsteht/);
+    assert.match(await page.locator("#location").innerText(), /nördliche Seite/);
     assert.match(await page.locator("#event-dates").textContent(), /29\. Juli.*1\. August 2027/);
     assert.match(await page.locator("#event-location").textContent(), /Remseder Straße 21/);
+    assert.match(await page.locator("#event-location-detail").textContent(), /Linker Teil der Halle \(nördlich\).*Party-Location/);
+    assert.match(await page.locator("#programm").innerText(), /So klappt eure Anmeldung\./i);
+    assert.match(await page.locator("#programm").innerText(), /Code per E-Mail holen/);
+    assert.match(await page.locator("#programm").innerText(), /Mit Code einloggen/);
+    assert.match(await page.locator("#programm").innerText(), /Wünsche hinterlegen/);
     assert.equal(await page.locator("#event-price").count(), 0);
 
     // 2-step E-Mail-Code registration flow on /anmeldung
@@ -119,6 +131,7 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await page.locator("#login-submit").click();
     await page.waitForSelector("#member-view:not([hidden])");
     assert.equal(await page.locator("#member-email").textContent(), "gast@example.com");
+    assert.match(await page.locator("#data-location-detail").innerText(), /Linker Teil der Halle \(nördlich\).*Party-Location/);
 
     await page.locator('#registration-form input[name="displayName"]').fill("Lena Beispiel");
     await page.locator('#registration-form select[name="guestsCount"]').selectOption("2");
@@ -175,6 +188,10 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
       scroll: document.documentElement.scrollWidth,
     }));
     assert.equal(landingDim.scroll, landingDim.viewport);
+
+    // The calendar artwork stays inside the viewport on mobile.
+    const weekendArt = await page.locator(".weekend-art img").boundingBox();
+    assert.ok(weekendArt && weekendArt.x >= 0 && weekendArt.x + weekendArt.width <= landingDim.viewport + 1);
 
     assert.deepEqual(errors, []);
     assert.deepEqual(panelErrors, []);

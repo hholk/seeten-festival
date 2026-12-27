@@ -55,7 +55,7 @@ function renderMember(data) {
   setText("#member-email", email, "");
   setText("#data-dates", festival.dates, "Donnerstag, 29. Juli – Sonntag, 1. August 2027");
   setText("#data-location", festival.location, "Remseder Straße 21, 49196 Bad Laer");
-  setText("#data-location-detail", festival.locationDetail, "Linker Teil der Halle · wetterunabhängig");
+  setText("#data-location-detail", festival.locationDetail, "Linker Teil der Halle (nördlich) · Party-Location · wetterunabhängig");
 
   const privateInfo = $("#data-private-info");
   if (festival.privateInfo) {
@@ -64,6 +64,8 @@ function renderMember(data) {
   } else {
     privateInfo.hidden = true;
   }
+  // Server-sanitized rich text from /api/content (same allowlist as landing page).
+  applyPublicContent();
   const contact = $("#data-contact-line");
   if (festival.contactEmail) {
     contact.textContent = `Fragen? Kontakt: ${festival.contactEmail}`;
@@ -95,6 +97,18 @@ function renderMember(data) {
     registrationMessage.hidden = false;
   }
   show("member");
+}
+
+async function applyPublicContent() {
+  try {
+    const response = await fetch("/api/content", { credentials: "same-origin", headers: { accept: "application/json" } });
+    if (!response.ok) return;
+    const { content } = await response.json();
+    if (content?.guests_welcome) $("#welcome-title").innerHTML = content.guests_welcome;
+    if (content?.guests_info) $("#guests-info-copy").innerHTML = content.guests_info;
+  } catch {
+    // Static fallback copy remains visible.
+  }
 }
 
 async function checkSession() {

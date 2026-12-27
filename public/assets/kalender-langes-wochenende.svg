@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 440" role="img" aria-labelledby="title desc">
+  <title id="title">Kalender: Langes Wochenende 29. Juli bis 1. August 2027</title>
+  <desc id="desc">Zwei überlappende Retro-Kalenderblätter markieren das lange Wochenende von Donnerstag, 29. Juli, bis Sonntag, 1. August 2027 beim Seeten-Festival.</desc>
+  <defs>
+    <filter id="stickerShadow" x="-25%" y="-25%" width="150%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="8" flood-color="#071b4e" flood-opacity="0.32" />
+    </filter>
+    <pattern id="cardDots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.8" fill="#103a9e" opacity="0.2" />
+    </pattern>
+  </defs>
+
+  <!-- Hintergrundsticker -->
+  <path d="M72 76C132 26 422 20 488 74c54 44 48 270-14 314-78 54-350 52-410 2C10 346 4 128 72 76Z" fill="#103a9e" opacity="0.16" />
+  <g fill="#ffd24b">
+    <path d="M76 64c0 15-6 22-21 24 15 2 21 9 21 23 2-14 9-21 23-23-14-2-21-9-23-24Z" />
+    <path d="M500 142c0 10-4 15-15 16 11 1 15 6 15 16 1-10 6-15 16-16-10-1-15-6-16-16Z" />
+  </g>
+  <g fill="#ff4c96">
+    <circle cx="492" cy="334" r="10" />
+    <circle cx="58" cy="332" r="6" />
+  </g>
+  <g fill="#55d7b0">
+    <circle cx="112" cy="394" r="8" />
+    <circle cx="458" cy="58" r="7" />
+  </g>
+
+  <!-- Hinteres Kalenderblatt (August) -->
+  <g transform="rotate(7 374 220)" filter="url(#stickerShadow)">
+    <rect x="294" y="74" width="206" height="292" rx="22" fill="#ffd24b" stroke="#071b4e" stroke-width="7" />
+    <path d="M294 104c0-17 14-30 30-30h146c17 0 30 13 30 30v42H294Z" fill="#ff4c96" stroke="#071b4e" stroke-width="7" />
+    <rect x="322" y="48" width="18" height="46" rx="9" fill="#0a286f" stroke="#071b4e" stroke-width="5" />
+    <rect x="454" y="48" width="18" height="46" rx="9" fill="#0a286f" stroke="#071b4e" stroke-width="5" />
+    <text x="397" y="133" text-anchor="middle" fill="#071b4e" font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="25" font-weight="900" letter-spacing="1.5">AUGUST 2027</text>
+    <rect x="312" y="164" width="170" height="186" rx="14" fill="#fff6dd" opacity="0.92" />
+    <g fill="#c92268" opacity="0.38">
+      <circle cx="337" cy="198" r="5" /><circle cx="368" cy="198" r="5" /><circle cx="399" cy="198" r="5" /><circle cx="430" cy="198" r="5" /><circle cx="461" cy="198" r="5" />
+      <circle cx="337" cy="232" r="5" /><circle cx="368" cy="232" r="5" /><circle cx="399" cy="232" r="5" /><circle cx="430" cy="232" r="5" /><circle cx="461" cy="232" r="5" />
+      <circle cx="337" cy="266" r="5" /><circle cx="368" cy="266" r="5" /><circle cx="399" cy="266" r="5" /><circle cx="430" cy="266" r="5" /><circle cx="461" cy="266" r="5" />
+      <circle cx="337" cy="300" r="5" /><circle cx="368" cy="300" r="5" /><circle cx="399" cy="300" r="5" /><circle cx="430" cy="300" r="5" /><circle cx="461" cy="300" r="5" />
+    </g>
+    <g font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="18" font-weight="800" text-anchor="middle">
+      <circle cx="461" cy="186" r="17" fill="#55d7b0" stroke="#071b4e" stroke-width="4" />
+      <text x="461" y="192" fill="#071b4e">1</text>
+    </g>
+    <path d="M318 339c30-10 62-11 94-3 22 5 42 5 64-1" fill="none" stroke="#0a286f" stroke-width="6" stroke-linecap="round" opacity="0.45" />
+  </g>
+
+  <!-- Vorderes Kalenderblatt (Juli) -->
+  <g transform="rotate(-6 214 236)" filter="url(#stickerShadow)">
+    <rect x="60" y="82" width="268" height="332" rx="24" fill="#fff6dd" stroke="#071b4e" stroke-width="8" />
+    <path d="M60 116c0-19 15-34 34-34h200c19 0 34 15 34 34v42H60Z" fill="#ff4c96" stroke="#071b4e" stroke-width="8" />
+    <rect x="106" y="52" width="20" height="54" rx="10" fill="#0a286f" stroke="#071b4e" stroke-width="6" />
+    <rect x="262" y="52" width="20" height="54" rx="10" fill="#0a286f" stroke="#071b4e" stroke-width="6" />
+    <text x="194" y="143" text-anchor="middle" fill="#071b4e" font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="30" font-weight="900" letter-spacing="1.4">JULI 2027</text>
+    <rect x="84" y="178" width="220" height="212" rx="16" fill="url(#cardDots)" opacity="0.8" />
+    <g fill="#0a286f" opacity="0.34">
+      <circle cx="114" cy="212" r="6" /><circle cx="154" cy="212" r="6" /><circle cx="194" cy="212" r="6" /><circle cx="234" cy="212" r="6" /><circle cx="274" cy="212" r="6" />
+      <circle cx="114" cy="254" r="6" /><circle cx="154" cy="254" r="6" /><circle cx="194" cy="254" r="6" /><circle cx="234" cy="254" r="6" />
+      <circle cx="114" cy="338" r="6" /><circle cx="154" cy="338" r="6" /><circle cx="194" cy="338" r="6" /><circle cx="234" cy="338" r="6" /><circle cx="274" cy="338" r="6" />
+    </g>
+    <g font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-weight="900" text-anchor="middle">
+      <g transform="translate(274 258)">
+        <circle r="24" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
+        <path d="M-23 0h46M0-23v46" stroke="#ff4c96" stroke-width="5" opacity="0.85" />
+        <text y="7" fill="#071b4e" font-size="21">29</text>
+      </g>
+      <g transform="translate(114 300)">
+        <circle r="24" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
+        <path d="M-23 0h46M0-23v46" stroke="#ff4c96" stroke-width="5" opacity="0.85" />
+        <text y="7" fill="#071b4e" font-size="23">30</text>
+      </g>
+      <g transform="translate(194 300)">
+        <circle r="24" fill="#ffd24b" stroke="#071b4e" stroke-width="6" />
+        <path d="M-23 0h46M0-23v46" stroke="#ff4c96" stroke-width="5" opacity="0.85" />
+        <text y="7" fill="#071b4e" font-size="23">31</text>
+      </g>
+    </g>
+    <path d="M88 397h212" stroke="#0a286f" stroke-width="7" stroke-linecap="round" opacity="0.28" />
+  </g>
+
+  <!-- Verbindendes Banner -->
+  <g filter="url(#stickerShadow)">
+    <path d="M74 360h420c12 0 21 9 21 21v18c0 12-9 21-21 21H74c-12 0-21-9-21-21v-18c0-12 9-21 21-21Z" fill="#55d7b0" stroke="#071b4e" stroke-width="7" />
+    <path d="M112 386c0 12-5 18-17 19 12 1 17 7 17 19 1-12 7-18 18-19-11-1-17-7-18-19Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3.5" />
+    <text x="282" y="406" text-anchor="middle" fill="#071b4e" font-family="ui-rounded, ui-sans-serif, system-ui, sans-serif" font-size="27" font-weight="900" letter-spacing="0.4">LANGES WOCHENENDE</text>
+    <path d="M448 386c0 12-5 18-17 19 12 1 17 7 17 19 1-12 7-18 18-19-11-1-17-7-18-19Z" fill="#ffd24b" stroke="#071b4e" stroke-width="3.5" />
+  </g>
+</svg>

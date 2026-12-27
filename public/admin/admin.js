@@ -5,6 +5,11 @@ let state = {
   me: null,
   overview: null,
   invitations: [],
+  answers: [],
+  todos: [],
+  content: {},
+  photoAlbum: null,
+  newsletter: null,
 };
 
 function el(tag, className = "", text = "") {
@@ -102,7 +107,7 @@ function renderStats(stats, event, mailProvider) {
   grid.replaceChildren();
   const cards = [
     ["Zugesagt (Pers.)", `${stats.acceptedPeople ?? stats.accepted}`],
-    ["Anmeldungen", `${stats.invitations}`],
+    ["Registrierte E-Mails", `${stats.invitations}`],
     ["Noch offen", `${stats.undecided}`],
     ["Freie Plätze", `${stats.spotsLeft}`],
   ];
@@ -220,9 +225,253 @@ function renderGuests(invitations) {
     button.type = "button";
     button.dataset.editRegistration = item.id;
     actionsTd.append(button);
+    if (state.me?.isOwner) {
+      const promote = el("button", "btn btn-quiet btn-small", "Zum Admin machen");
+      promote.type = "button";
+      promote.dataset.promoteAdmin = item.email;
+      actionsTd.append(promote);
+    }
 
     tr.append(personTd, statusTd, sleepTd, foodTd, travelTd, notesTd, actionsTd);
     body.append(tr);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rich-Text-Editor (contenteditable, script/style-frei wegen CSP)
+// ---------------------------------------------------------------------------
+
+const richToolbarButtons = [
+  { command: "bold", label: "F", title: "Fett" },
+  { command: "italic", label: "K", title: "Kursiv" },
+  { command: "formatBlock", value: "h2", label: "H2", title: "Überschrift" },
+  { command: "insertUnorderedList", label: "• Liste", title: "Aufzählung" },
+  { command: "insertOrderedList", label: "1. Liste", title: "Nummerierte Liste" },
+  { command: "createLink", label: "Link", title: "Link einfügen" },
+  { command: "removeFormat", label: "Klar", title: "Formatierung entfernen" },
+];
+
+function buildRichToolbars() {
+  $$(".rte-toolbar").forEach((toolbar) => {
+    const editor = document.getElementById(toolbar.dataset.for);
+    if (!editor) return;
+    toolbar.replaceChildren();
+    for (const spec of richToolbarButtons) {
+      const button = el("button", "rte-button", spec.label);
+      button.type = "button";
+      button.title = spec.title;
+      button.setAttribute("aria-label", spec.title);
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      button.addEventListener("click", () => {
+        editor.focus();
+        if (spec.command === "createLink") {
+          const url = prompt("Link-URL (https://…)", "https://");
+          if (!url) return;
+          document.execCommand("createLink", false, url);
+        } else if (spec.value) {
+          document.execCommand(spec.command, false, spec.value);
+        } else {
+          document.execCommand(spec.command, false, null);
+        }
+      });
+      toolbar.append(button);
+    }
+  });
+}
+
+function fillContentForm(content) {
+  state.content = content || {};
+  for (const key of ["landing_hero", "landing_camp", "landing_disclaimer", "guests_welcome", "guests_info"]) {
+    const editor = document.getElementById(`content-${key}`);
+    if (editor) editor.innerHTML = state.content[key] || "";
+  }
+  const imageForm = $("#content-image-form");
+  const targetSelect = imageForm?.querySelector('[name="target"]');
+  if (targetSelect) targetSelect.value = "landing_camp";
+}
+
+function insertImageInEditor(targetKey, url, alt) {
+  const editor = document.getElementById(`content-${targetKey}`);
+  if (!editor) return;
+  const image = document.createElement("img");
+  image.className = "content-image";
+  image.src = url;
+  image.alt = alt || "";
+  image.loading = "lazy";
+  editor.append(image);
+}
+
+function renderPhotoAlbum(album) {
+  state.photoAlbum = album || null;
+  const preview = $("#photo-album-preview");
+  const link = $("#photo-album-preview-link");
+  if (!preview || !link) return;
+  if (album?.url) {
+    link.href = album.url;
+    const title = album.title || "Google-Fotos-Album öffnen";
+    link.replaceChildren();
+    link.append(el("strong", "", title), el("span", "hint", " · Vorschau-Link zum Teilen"));
+    const previewUrl = $("#photo-album-preview-url");
+    if (previewUrl) previewUrl.textContent = album.url;
+    preview.hidden = false;
+  } else {
+    preview.hidden = true;
+  }
+  const form = $("#photo-album-form");
+  if (form) {
+    form.elements.url.value = album?.url || "";
+    form.elements.title.value = album?.title || "";
+  }
+}
+
+function renderAnswers(answers) {
+  state.answers = answers || [];
+  const body = $("#answers-body");
+  if (!body) return;
+  body.replaceChildren();
+  const query = ($("#answers-search")?.value || "").trim().toLowerCase();
+  const statusFilter = $("#answers-filter-status")?.value || "all";
+  const filtered = state.answers.filter((item) => {
+    const revoked = item.revokedAt || item.revoked_at;
+    if (revoked) {
+      if (statusFilter !== "all" && statusFilter !== "widerrufen") return false;
+    } else if (statusFilter !== "all" && (item.attendance || "noch_offen") !== statusFilter) {
+      return false;
+    }
+    if (!query) return true;
+    return [
+      item.email,
+      item.name,
+      item.attendance,
+      campingLabels[item.camping],
+      foodLabels[item.foodPreference || item.food_preference],
+      item.foodNotes || item.food_notes,
+      item.arrival,
+      item.departure,
+      item.notes,
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase()
+      .includes(query);
+  });
+  if (!filtered.length) {
+    const tr = el("tr");
+    const td = el("td", "hint", state.answers.length ? "Keine Einträge für diesen Filter." : "Noch keine Antworten vorhanden.");
+    td.colSpan = 8;
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const item of filtered) {
+    const tr = el("tr");
+    const foodPref = item.foodPreference || item.food_preference || "noch_offen";
+    const foodNote = item.foodNotes || item.food_notes || "";
+    const revoked = item.revokedAt || item.revoked_at;
+    tr.append(el("td", "mono", item.email));
+    tr.append(el("td", "", item.name || "–"));
+    const statusTd = el("td");
+    statusTd.append(revoked ? el("span", "badge badge-no", "widerrufen") : statusBadge(item.attendance));
+    tr.append(statusTd);
+    tr.append(el("td", "", campingLabels[item.camping] || item.camping || "noch_offen"));
+    const food = el("td", "", foodLabels[foodPref] || foodPref || "noch_offen");
+    if (foodNote) food.append(document.createElement("br"), el("span", "hint", foodNote));
+    tr.append(food);
+    tr.append(el("td", "", [item.arrival, item.departure].filter(Boolean).join(" → ") || "–"));
+    const notes = el("td");
+    notes.append(el("span", "", item.notes || "–"));
+    notes.append(document.createElement("br"), el("span", "hint", `${item.guestsCount || item.guests_count || 1} Person(en)`));
+    tr.append(notes);
+    const meta = el("td");
+    const updated = item.updatedAt || item.updated_at;
+    meta.append(el("span", "", updated ? fmtDate(updated) : "–"));
+    if (item.privacyAcceptedAt || item.privacy_accepted_at) {
+      meta.append(el("br"), el("span", "hint", "Datenschutz akzeptiert"));
+    }
+    if (item.email && state.me?.isOwner) {
+      const promote = el("button", "btn btn-quiet btn-small", "Zum Admin machen");
+      promote.type = "button";
+      promote.dataset.promoteAdmin = item.email;
+      meta.append(el("br"), promote);
+    }
+    tr.append(meta);
+    body.append(tr);
+  }
+}
+
+const todoStatusLabels = { open: "Offen", doing: "In Arbeit", done: "Erledigt" };
+const todoPriorityLabels = { low: "Niedrig", medium: "Mittel", high: "Hoch", urgent: "Dringend" };
+
+function renderTodos(todos) {
+  state.todos = todos || [];
+  const board = $("#todo-board");
+  if (!board) return;
+  board.replaceChildren();
+  for (const status of ["open", "doing", "done"]) {
+    const column = el("section", `todo-column todo-column-${status}`);
+    const heading = el("h3", "", `${todoStatusLabels[status]} (${state.todos.filter((t) => t.status === status).length})`);
+    column.append(heading);
+    const items = state.todos.filter((t) => t.status === status);
+    if (!items.length) column.append(el("p", "hint", "Keine Karten."));
+    for (const todo of items) {
+      const card = el("button", `todo-card priority-${todo.priority}`);
+      card.type = "button";
+      card.dataset.todoId = todo.id;
+      card.append(el("strong", "", todo.title));
+      const meta = [todo.assignee, todo.due_date ? `fällig ${todo.due_date}` : "", todoPriorityLabels[todo.priority] || todo.priority]
+        .filter(Boolean)
+        .join(" · ");
+      if (meta) card.append(el("span", "todo-meta", meta));
+      column.append(card);
+    }
+    board.append(column);
+  }
+}
+
+function openTodoDialog(todo) {
+  const dialog = $("#todo-dialog");
+  if (!dialog) return;
+  if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+  state.editingTodo = todo;
+  const form = $("#todo-edit-form");
+  for (const key of ["title", "assignee", "due_date", "status", "priority", "details"]) {
+    if (form.elements[key]) form.elements[key].value = todo[key] ?? "";
+  }
+}
+
+function fillNewsletter(recipientsCount, log, mailProvider) {
+  const hint = $("#newsletter-recipient-hint");
+  if (hint) hint.textContent = `Empfänger: ${recipientsCount} · Versand über ${mailProvider || "keinen Anbieter"}`;
+  const body = $("#newsletter-log-body");
+  if (!body) return;
+  body.replaceChildren();
+  if (!log?.length) {
+    const tr = el("tr");
+    const td = el("td", "hint", "Noch keine Newsletter versendet.");
+    td.colSpan = 6;
+    tr.append(td);
+    body.append(tr);
+    return;
+  }
+  for (const item of log) {
+    const tr = el("tr");
+    tr.append(el("td", "", fmtDate(item.created_at)));
+    tr.append(el("td", "", item.subject));
+    tr.append(el("td", "", String(item.recipients_total ?? item.recipientsTotal ?? 0)));
+    tr.append(el("td", "", String(item.sent_count ?? item.sentCount ?? 0)));
+    tr.append(el("td", "", String(item.failed_count ?? item.failedCount ?? 0)));
+    tr.append(el("td", "mono", item.sent_by || item.sentBy || "–"));
+    body.append(tr);
+  }
+}
+
+async function loadNewsletter() {
+  try {
+    const data = await api("/admin/api/newsletter");
+    state.newsletter = data;
+    fillNewsletter(data.recipientsCount, data.log, data.mailProvider);
+  } catch (error) {
+    showError(error.message);
   }
 }
 
@@ -292,6 +541,9 @@ function renderAdmins(admins, isOwner) {
     body.append(tr);
   }
   $("#admin-form").hidden = !isOwner;
+  $("#admin-from-registration-form").hidden = !isOwner;
+  const inviteForm = $("#admin-invite-link-form");
+  if (inviteForm) inviteForm.hidden = !isOwner;
   $("#team-readonly").hidden = isOwner;
 }
 
@@ -310,9 +562,18 @@ async function refresh() {
       api("/admin/api/overview"),
       api("/admin/api/invitations"),
     ]);
+    const optional = await Promise.allSettled([
+      api("/admin/api/answers"),
+      api("/admin/api/todos"),
+      api("/admin/api/newsletter"),
+    ]);
+    const [answersRes, todosRes, newsletterRes] = optional.map((r) => (r.status === "fulfilled" ? r.value : null));
     state.overview = overview;
     state.invitations = invitations.invitations;
-    state.me = { email: overview.email, role: overview.role };
+    state.me = { email: overview.email, role: overview.role, isOwner: Boolean(overview.isOwner), authMethod: overview.authMethod };
+    state.answers = answersRes?.answers || [];
+    state.todos = todosRes?.todos || [];
+    state.newsletter = newsletterRes || { recipientsCount: 0, log: [], mailProvider: overview.mailProvider };
     $("#admin-identity").textContent = overview.email;
     $("#admin-loading").hidden = true;
     $("#admin-denied").hidden = true;
@@ -321,8 +582,15 @@ async function refresh() {
     renderAudit(overview.audit);
     renderGuests(invitations.invitations);
     renderInvitations(invitations.invitations);
-    renderAdmins(overview.admins, overview.isOwner);
+    renderAnswers(state.answers);
+    renderTodos(state.todos);
     fillEventForm(overview.event);
+    // Editor-Inhalte nur beim ersten Laden bzw. nach dem Speichern füllen,
+    // sonst gehen ungespeicherte Eingaben bei jedem refresh() verloren.
+    if (!state.contentDirty) fillContentForm(overview.content || {});
+    renderPhotoAlbum(overview.photoAlbum || null);
+    fillNewsletter(state.newsletter.recipientsCount || 0, state.newsletter.log || [], state.newsletter.mailProvider || overview.mailProvider);
+    renderAdmins(overview.admins, overview.isOwner);
     showError("");
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
@@ -330,6 +598,10 @@ async function refresh() {
       $("#admin-app").hidden = true;
       $("#admin-denied").hidden = false;
       $("#admin-denied-text").textContent = error.message;
+      const retry = $("#google-login-retry");
+      if (retry) retry.hidden = error.status !== 403 || /cloudflare/i.test(error.message);
+      const logout = $("#admin-logout-button");
+      if (logout) logout.hidden = false;
     } else {
       showError(error.message);
     }
@@ -340,6 +612,33 @@ $$(".tab").forEach((tab) => tab.addEventListener("click", () => showPane(tab.dat
 $$("[data-open-tab]").forEach((button) => button.addEventListener("click", () => showPane(button.dataset.openTab)));
 $("#guest-search")?.addEventListener("input", () => renderGuests(state.invitations));
 $("#guest-filter-status")?.addEventListener("change", () => renderGuests(state.invitations));
+$("#answers-search")?.addEventListener("input", () => renderAnswers(state.answers));
+$("#answers-filter-status")?.addEventListener("change", () => renderAnswers(state.answers));
+$("#answers-refresh")?.addEventListener("click", () => refresh());
+$("#admin-logout-button")?.addEventListener("click", async () => {
+  try {
+    await api("/admin/api/auth/logout", { method: "POST", body: "{}" });
+  } catch {
+    // Sitzung ist bereits beendet.
+  }
+  window.location.reload();
+});
+document.addEventListener("click", async (event) => {
+  const promote = event.target.closest("[data-promote-admin]");
+  if (!promote) return;
+  const email = promote.dataset.promoteAdmin;
+  if (!email || !confirm(`${email} wirklich zum Admin machen?`)) return;
+  promote.disabled = true;
+  try {
+    const result = await api("/admin/api/admins/from-registration", { method: "POST", body: JSON.stringify({ email }) });
+    setMessage("#team-message", `${result.email} ist jetzt Admin.`);
+    await refresh();
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    promote.disabled = false;
+  }
+});
 
 $("#invitation-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -488,4 +787,314 @@ $("#admins-body").addEventListener("click", async (event) => {
   }
 });
 
-refresh();
+// ---------------------------------------------------------------------------
+// Inhalte, Fotoalbum, Todos, Newsletter, Admin-Links
+// ---------------------------------------------------------------------------
+
+$("#content-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const content = {};
+  for (const key of ["landing_hero", "landing_camp", "landing_disclaimer", "guests_welcome", "guests_info"]) {
+    const editor = document.getElementById(`content-${key}`);
+    if (editor) content[key] = editor.innerHTML;
+  }
+  setMessage("#content-message", "");
+  const button = $("button[type='submit']", event.currentTarget);
+  button.disabled = true;
+  try {
+    await api("/admin/api/content", { method: "PUT", body: JSON.stringify({ content }) });
+    state.contentDirty = false;
+    setMessage("#content-message", "Inhalte gespeichert. Die öffentlichen Seiten zeigen jetzt die neuen Texte.");
+    await refresh();
+  } catch (error) {
+    setMessage("#content-message", error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#photo-album-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  setMessage("#photo-album-message", "");
+  const button = $("button[type='submit']", form);
+  button.disabled = true;
+  try {
+    await api("/admin/api/photo-album", {
+      method: "PUT",
+      body: JSON.stringify({ url: form.elements.url.value.trim(), title: form.elements.title.value.trim() }),
+    });
+    await refresh();
+    setMessage("#photo-album-message", state.photoAlbum ? "Fotoalbum-Link gespeichert." : "Fotoalbum-Link entfernt.");
+  } catch (error) {
+    setMessage("#photo-album-message", error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#content-image-insert")?.addEventListener("click", () => {
+  const form = $("#content-image-form");
+  const urlInput = form.querySelector('[name="url"]');
+  const altInput = form.querySelector('[name="alt"]');
+  const targetInput = form.querySelector('[name="target"]');
+  const url = urlInput.value.trim();
+  const alt = altInput.value.trim();
+  const target = targetInput.value;
+  setMessage("#image-message", "");
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:") throw new Error("Bild-URL muss mit https:// beginnen.");
+  } catch (error) {
+    setMessage("#image-message", error.message || "Ungültige Bild-URL.", "error");
+    return;
+  }
+  insertImageInEditor(target, url, alt);
+  state.contentDirty = true;
+  urlInput.value = "";
+  altInput.value = "";
+  setMessage("#image-message", "Bild eingefügt. Mit „Inhalte speichern“ übernehmen.", "ok");
+});
+
+$$(".rte-editor").forEach((editor) => {
+  editor.addEventListener("input", () => {
+    state.contentDirty = true;
+  });
+});
+
+$("#todo-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  setMessage("#todo-message", "");
+  try {
+    await api("/admin/api/todos", { method: "POST", body: JSON.stringify(data) });
+    form.reset();
+    setMessage("#todo-message", "Todo-Karte angelegt.");
+    const todos = await api("/admin/api/todos");
+    renderTodos(todos.todos);
+  } catch (error) {
+    setMessage("#todo-message", error.message, "error");
+  }
+});
+
+$("#todo-board")?.addEventListener("click", (event) => {
+  const card = event.target.closest("[data-todo-id]");
+  if (!card) return;
+  const todo = state.todos.find((item) => item.id === card.dataset.todoId);
+  if (todo) openTodoDialog(todo);
+});
+
+$("#todo-edit-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  const todo = state.editingTodo;
+  if (!todo) return;
+  try {
+    const result = await api(`/admin/api/todos/${todo.id}`, { method: "PATCH", body: JSON.stringify(data) });
+    $("#todo-dialog").close();
+    const todos = await api("/admin/api/todos");
+    renderTodos(todos.todos);
+    const info = $("#todo-message");
+    if (info) {
+      info.textContent = "Todo aktualisiert.";
+      info.className = "alert alert-ok";
+      info.hidden = false;
+    }
+    return result;
+  } catch (error) {
+    const info = $("#todo-message");
+    if (info) {
+      info.textContent = error.message;
+      info.className = "alert alert-error";
+      info.hidden = false;
+    }
+  }
+});
+
+$("#todo-dialog-close")?.addEventListener("click", () => {
+  $("#todo-dialog")?.close();
+});
+
+$("#todo-delete")?.addEventListener("click", async () => {
+  const todo = state.editingTodo;
+  if (!todo || !confirm("Todo-Karte wirklich löschen?")) return;
+  try {
+    await api(`/admin/api/todos/${todo.id}`, { method: "DELETE" });
+    $("#todo-dialog").close();
+    const todos = await api("/admin/api/todos");
+    renderTodos(todos.todos);
+  } catch (error) {
+    setMessage("#todo-message", error.message, "error");
+  }
+});
+
+$("#newsletter-preview-button")?.addEventListener("click", async () => {
+  const form = $("#newsletter-form");
+  const data = Object.fromEntries(new FormData(form).entries());
+  const box = $("#newsletter-preview");
+  try {
+    const result = await api("/admin/api/newsletter/preview", { method: "POST", body: JSON.stringify(data) });
+    box.replaceChildren();
+    const subject = el("p", "hint", `Vorschau · Betreff: ${result.preview.subject}`);
+    const body = document.createElement("div");
+    body.className = "newsletter-preview-body rich-copy";
+    // Server-sanitized content (same allowlist as page content).
+    body.innerHTML = result.previewBodyHtml || "";
+    box.append(subject, body);
+    box.hidden = false;
+  } catch (error) {
+    setMessage("#newsletter-message", error.message, "error");
+  }
+});
+
+$("#newsletter-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  if (!confirm(`Newsletter „${data.subject}“ jetzt an die gewählte Empfängergruppe senden?`)) return;
+  setMessage("#newsletter-message", "");
+  const button = $("button[type='submit']", form);
+  button.disabled = true;
+  try {
+    const campaignId = (crypto.randomUUID?.() || String(Date.now())).replace(/[^a-zA-Z0-9_-]/g, "");
+    let offset = 0;
+    let sent = 0;
+    let failed = 0;
+    let total = 0;
+    const failures = [];
+    for (let guard = 0; guard < 100; guard += 1) {
+      if (offset === 0) {
+        const preview = await api("/admin/api/newsletter/preview", { method: "POST", body: JSON.stringify(data) });
+        const box = $("#newsletter-preview");
+        if (box) {
+          box.replaceChildren();
+          const subject = el("p", "hint", `Vorschau · Betreff: ${preview.preview.subject}`);
+          const body = document.createElement("div");
+          body.className = "newsletter-preview-body rich-copy";
+          body.innerHTML = preview.previewBodyHtml || "";
+          box.append(subject, body);
+          box.hidden = false;
+        }
+      }
+      const result = await api(
+        offset === 0 ? "/admin/api/newsletter/send" : "/admin/api/newsletter/continue",
+        {
+          method: "POST",
+          body: JSON.stringify({ ...data, campaignId, offset }),
+        },
+      );
+      sent += result.sent;
+      failed += result.failed;
+      total = result.total;
+      failures.push(...(result.failures || []));
+      offset = result.nextOffset;
+      if (result.done) break;
+      setMessage("#newsletter-message", `Versand läuft … ${offset} von ${total} verarbeitet.`, "ok");
+    }
+    const failedText = failures.length
+      ? ` Fehlgeschlagen: ${failures.slice(0, 5).map((f) => f.to).join(", ")}${failures.length > 5 ? " …" : ""}.`
+      : "";
+    const text = `Versand abgeschlossen: ${sent} von ${total} erfolgreich, ${failed} Fehler.${failedText}`;
+    setMessage("#newsletter-message", text, failed ? "error" : "ok");
+    await loadNewsletter();
+  } catch (error) {
+    setMessage("#newsletter-message", error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("#admin-from-registration-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const email = form.elements.email.value.trim();
+  setMessage("#team-message", "");
+  try {
+    const result = await api("/admin/api/admins/from-registration", { method: "POST", body: JSON.stringify({ email }) });
+    form.reset();
+    setMessage("#team-message", `${result.email} ist jetzt Admin.`);
+    await refresh();
+  } catch (error) {
+    setMessage("#team-message", error.message, "error");
+  }
+});
+
+$("#admin-invite-link-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const email = form.elements.email.value.trim();
+  setMessage("#team-message", "");
+  const button = $("button[type='submit']", form);
+  button.disabled = true;
+  try {
+    const result = await api("/admin/api/admins/invite-link", { method: "POST", body: JSON.stringify({ email }) });
+    const link = `${window.location.origin}${result.path}`;
+    $("#admin-invite-link-value").textContent = link;
+    $("#admin-invite-link-meta").textContent = `Für ${result.email} · einmalig gültig bis ${fmtDate(result.expiresAt)}`;
+    $("#admin-invite-link-box").hidden = false;
+    form.reset();
+  } catch (error) {
+    setMessage("#team-message", error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+});
+
+async function handleAuthParams() {
+  const params = new URLSearchParams(window.location.search);
+  const authError = params.get("authError");
+  if (authError) {
+    const denied = $("#admin-denied");
+    $("#admin-loading").hidden = true;
+    denied.hidden = false;
+    $("#admin-denied-text").textContent = `Google-Anmeldung fehlgeschlagen (${authError}). Bitte erneut versuchen oder Cloudflare Access nutzen.`;
+    const retry = $("#google-login-retry");
+    if (retry) retry.hidden = false;
+  }
+  const invite = params.get("invite");
+  if (invite) {
+    try {
+      await api("/admin/api/auth/invite", { method: "POST", body: JSON.stringify({ token: invite }) });
+      window.history.replaceState({}, "", "/admin");
+    } catch (error) {
+      const denied = $("#admin-denied");
+      $("#admin-loading").hidden = true;
+      denied.hidden = false;
+      $("#admin-denied-text").textContent = error.message;
+    }
+  }
+}
+
+$("#google-login-retry")?.addEventListener("click", () => {
+  window.location.assign("/admin/api/auth/google/start");
+});
+
+$("#admin-invite-login-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  try {
+    const url = new URL(form.elements.url.value.trim(), window.location.origin);
+    const token = url.searchParams.get("invite");
+    if (!token) throw new Error("Der Link enthält keinen Einladungscode.");
+    await api("/admin/api/auth/invite", { method: "POST", body: JSON.stringify({ token }) });
+    window.history.replaceState({}, "", "/admin");
+    window.location.reload();
+  } catch (error) {
+    $("#admin-denied-text").textContent = error.message;
+  }
+});
+
+function guardRichEditors() {
+  $$(".rte-editor").forEach((editor) => {
+    editor.addEventListener("input", () => {
+      state.contentDirty = true;
+    });
+  });
+}
+
+guardRichEditors();
+
+buildRichToolbars();
+handleAuthParams().then(refresh);
