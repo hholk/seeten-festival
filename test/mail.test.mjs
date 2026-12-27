@@ -2,51 +2,30 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildLoginCodeEmail, getMailProvider, sendLoginCodeEmail } from "../src/mailer.mjs";
 
-// Fake Gmail: answers each client command with the next scripted reply.
-function fakeSmtp(replies) {
-  const written = [];
-  let controller;
-  const push = () => controller.enqueue(new TextEncoder().encode(replies.shift()));
-  const connect = () => ({
-    readable: new ReadableStream({ start(c) { controller = c; push(); } }),
-    writable: new WritableStream({
-      write(chunk) {
-        written.push(new TextDecoder().decode(chunk));
-        if (replies.length) push();
-      },
-    }),
-    close: async () => {},
+const stalwart = { STALWART_URL: "https://mail.test", STALWART_USER: "einladung@fest.test", STALWART_PASSWORD: "x" };
+
+test("eigener Mailserver hat Vorrang und setzt die Message-ID der Absenderdomain", async (t) => {
+  assert.equal(getMailProvider({ ...stalwart, RESEND_API_KEY: "re_test" }), "stalwart");
+  const replies = [
+    { primaryAccounts: { "urn:ietf:params:jmap:submission": "a" } },
+    { methodResponses: [
+      ["Mailbox/get", { list: [{ id: "d", role: "drafts" }] }],
+      ["Identity/get", { list: [{ id: "i", email: "einladung@fest.test" }] }],
+    ] },
+    { methodResponses: [["EmailSubmission/set", { created: { sub1: {} } }]] },
+  ];
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    bodies.push(options.body);
+    return Response.json(replies.shift());
   });
-  return { connect, written };
-}
-
-const env = { GMAIL_USER: "sender@gmail.test", GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop" };
-const ok = ["220 hi\r\n", "250-a\r\n250 b\r\n", "235 ok\r\n", "250 ok\r\n", "250 ok\r\n", "354 go\r\n", "250 queued\r\n"];
-
-test("Gmail hat Vorrang und verschickt Magic Link samt Code per SMTP", async () => {
-  assert.equal(getMailProvider({ ...env, STALWART_URL: "x", STALWART_USER: "x", STALWART_PASSWORD: "x" }), "gmail");
-  const smtp = fakeSmtp([...ok]);
   const result = await sendLoginCodeEmail(
-    { ...env, smtpConnect: smtp.connect },
-    { to: "gast@example.com", code: "123456", appOrigin: "https://fest.test" },
+    { ...stalwart, MAIL_FROM: "Fest <einladung@fest.test>" },
+    { to: "gast@example.com", code: "123456" },
   );
-  assert.deepEqual(result, { ok: true, provider: "gmail" });
-  assert.equal(Buffer.from(smtp.written[1].split(" ")[2], "base64").toString(), "\0sender@gmail.test\0abcdefghijklmnop");
-  assert.equal(smtp.written[3], "RCPT TO:<gast@example.com>\r\n");
-  assert.match(smtp.written[5], /Subject: =\?UTF-8\?B\?/);
-  assert.match(smtp.written[5], /\r\n\.\r\n$/);
-});
-
-test("Resend hat Vorrang vor dem eigenen Mailserver", () => {
-  const stalwart = { STALWART_URL: "x", STALWART_USER: "x", STALWART_PASSWORD: "x" };
-  assert.equal(getMailProvider({ ...stalwart, RESEND_API_KEY: "re_test" }), "resend");
-});
-
-test("Abgelehntes Gmail-Passwort wird als Fehler gemeldet", async () => {
-  const smtp = fakeSmtp(["220 hi\r\n", "250 ok\r\n", "535 bad credentials\r\n"]);
-  const result = await sendLoginCodeEmail({ ...env, smtpConnect: smtp.connect }, { to: "gast@example.com", code: "1" });
-  assert.equal(result.ok, false);
-  assert.match(result.error, /auth: 535/);
+  assert.equal(result.ok, true);
+  const draft = JSON.parse(bodies[2]).methodCalls[0][1].create.draft1;
+  assert.match(draft.messageId[0], /^[0-9a-f-]{36}@fest\.test$/);
 });
 
 test("Magic Link trägt Daten nur im Fragment; Einladungen nennen keine 15 Minuten", () => {

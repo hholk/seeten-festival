@@ -1,13 +1,11 @@
 import { escapeHtml, sanitizeRichText } from "./html-sanitizer.mjs";
-import { sendViaGmailSmtp } from "./gmail-smtp.mjs";
 
 const MAIL_FETCH_TIMEOUT_MS = 8000;
 
 export function getMailProvider(env = {}) {
   if (typeof env.sendMail === "function") return "custom";
-  if (env.GMAIL_USER && env.GMAIL_APP_PASSWORD) return "gmail";
-  if (env.RESEND_API_KEY) return "resend";
   if (env.STALWART_URL && env.STALWART_USER && env.STALWART_PASSWORD) return "stalwart";
+  if (env.RESEND_API_KEY) return "resend";
   if (env.BREVO_API_KEY) return "brevo";
   if (env.EMAIL && typeof env.EMAIL.send === "function") return "cloudflare";
   return "none";
@@ -99,10 +97,6 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
     } catch (error) {
       return { ok: false, provider, error: error?.message || "Custom mail send failed" };
     }
-  }
-
-  if (provider === "gmail") {
-    return sendViaGmailSmtp(env, { to, ...message });
   }
 
   if (provider === "stalwart") {
@@ -282,8 +276,7 @@ export async function sendNewsletterEmail(
       error: "Kein E-Mail-Anbieter konfiguriert.",
     };
   }
-  // Workers cap simultaneous sockets; keep Gmail SMTP batches small.
-  const size = provider === "gmail" ? 3 : Math.max(1, Math.min(25, Number.parseInt(batchSize, 10) || 10));
+  const size = Math.max(1, Math.min(25, Number.parseInt(batchSize, 10) || 10));
   let sent = 0;
   const failures = [];
   for (let offset = 0; offset < normalizedRecipients.length; offset += size) {
@@ -394,6 +387,8 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
                   from: [fromParsed],
                   to: [parseMailbox(to)],
                   subject,
+                  // Without this the server uses its host name (1blu.de), which does not match the sender domain.
+                  messageId: [`${crypto.randomUUID()}@${fromParsed.email.split("@")[1]}`],
                   bodyValues: {
                     plain: { value: text },
                     rich: { value: html },
