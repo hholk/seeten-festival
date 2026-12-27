@@ -37,6 +37,11 @@ test("Gmail hat Vorrang und verschickt Magic Link samt Code per SMTP", async () 
   assert.match(smtp.written[5], /\r\n\.\r\n$/);
 });
 
+test("Resend hat Vorrang vor dem eigenen Mailserver", () => {
+  const stalwart = { STALWART_URL: "x", STALWART_USER: "x", STALWART_PASSWORD: "x" };
+  assert.equal(getMailProvider({ ...stalwart, RESEND_API_KEY: "re_test" }), "resend");
+});
+
 test("Abgelehntes Gmail-Passwort wird als Fehler gemeldet", async () => {
   const smtp = fakeSmtp(["220 hi\r\n", "250 ok\r\n", "535 bad credentials\r\n"]);
   const result = await sendLoginCodeEmail({ ...env, smtpConnect: smtp.connect }, { to: "gast@example.com", code: "1" });

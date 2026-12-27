@@ -6,8 +6,8 @@ const MAIL_FETCH_TIMEOUT_MS = 8000;
 export function getMailProvider(env = {}) {
   if (typeof env.sendMail === "function") return "custom";
   if (env.GMAIL_USER && env.GMAIL_APP_PASSWORD) return "gmail";
-  if (env.STALWART_URL && env.STALWART_USER && env.STALWART_PASSWORD) return "stalwart";
   if (env.RESEND_API_KEY) return "resend";
+  if (env.STALWART_URL && env.STALWART_USER && env.STALWART_PASSWORD) return "stalwart";
   if (env.BREVO_API_KEY) return "brevo";
   if (env.EMAIL && typeof env.EMAIL.send === "function") return "cloudflare";
   return "none";
