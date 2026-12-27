@@ -545,7 +545,7 @@ function renderAdmins(admins, isOwner) {
   for (const admin of admins) {
     const tr = el("tr");
     tr.append(el("td", "mono", admin.email));
-    tr.append(el("td", "", admin.role === "owner" ? "Owner" : "Admin"));
+    tr.append(el("td", "", admin.role === "owner" ? "Super-Admin" : "Admin"));
     const status = el("td");
     status.append(el("span", `badge ${admin.active ? "badge-yes" : "badge-no"}`, admin.active ? "aktiv" : "entzogen"));
     tr.append(status);

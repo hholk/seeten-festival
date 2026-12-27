@@ -23,7 +23,7 @@ function normalizeIssuer(value) {
 }
 
 export class CfAccessVerifier {
-  constructor({ teamDomain, audience, fetchImpl = globalThis.fetch, now = () => Date.now() }) {
+  constructor({ teamDomain, audience, fetchImpl = (...args) => fetch(...args), now = () => Date.now() }) {
     this.teamDomain = normalizeIssuer(teamDomain);
     this.audience = String(audience ?? "").trim();
     this.fetchImpl = fetchImpl;
@@ -64,7 +64,8 @@ export class CfAccessVerifier {
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     try {
       const response = await this.fetchImpl(url, {
-        redirect: "error",
+        // Workers reject redirect: "error"; a redirect fails the ok check below.
+        redirect: "manual",
         signal: controller.signal,
         headers: { accept: "application/json", "user-agent": "seeten-festival/0.3" },
       });

@@ -81,9 +81,15 @@ export async function saveEvent(db, patch, nowMs = Date.now()) {
 export async function ensureOwner(db, email, nowMs = Date.now()) {
   const normalized = normalizeEmail(email);
   if (!normalized) return;
-  const existing = await db.prepare("SELECT id, role FROM admins WHERE email = ?").bind(normalized).first();
-  if (existing) return;
+  const existing = await db.prepare("SELECT id, role, active FROM admins WHERE email = ?").bind(normalized).first();
   const now = nowIso(nowMs);
+  // ADMIN_EMAIL is always the active owner, even if the row was changed before.
+  if (existing) {
+    if (existing.role !== "owner" || !existing.active) {
+      await db.prepare("UPDATE admins SET role = 'owner', active = 1, updated_at = ? WHERE id = ?").bind(now, existing.id).run();
+    }
+    return;
+  }
   await db
     .prepare(
       "INSERT INTO admins (id, email, role, active, created_at, created_by, updated_at) VALUES (?, ?, 'owner', 1, ?, 'system', ?)",
