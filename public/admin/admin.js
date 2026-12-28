@@ -1,4 +1,7 @@
 import { createTodoBoard } from "./todos.js";
+import { createApiClient } from "../api-client.js";
+
+const api = createApiClient();
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -26,37 +29,6 @@ function fmtDate(value) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return new Intl.DateTimeFormat("de-DE", { dateStyle: "medium", timeStyle: "short" }).format(date);
-}
-
-async function api(path, options = {}) {
-  let response;
-  try {
-    response = await fetch(path, {
-      credentials: "same-origin",
-      headers: {
-        accept: "application/json",
-        ...(options.body ? { "content-type": "application/json" } : {}),
-        ...(options.headers || {}),
-      },
-      ...options,
-    });
-  } catch {
-    const error = new Error("Netzwerkfehler: Verbindung zum Server fehlgeschlagen. Bitte Verbindung prüfen und erneut versuchen.");
-    error.status = 0;
-    throw error;
-  }
-  let payload = {};
-  try {
-    payload = await response.json();
-  } catch {
-    // Keep status error.
-  }
-  if (!response.ok) {
-    const error = new Error(payload.error || `Anfrage fehlgeschlagen (${response.status}).`);
-    error.status = response.status;
-    throw error;
-  }
-  return payload;
 }
 
 function showError(message) {

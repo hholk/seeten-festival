@@ -1,4 +1,7 @@
+import { createApiClient } from "../api-client.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
+const api = createApiClient();
 
 const loadingView = $("#loading-view");
 const loginView = $("#login-view");
@@ -28,37 +31,6 @@ function show(view) {
 function setText(selector, value, fallback = "Noch offen") {
   const element = $(selector);
   if (element) element.textContent = value || fallback;
-}
-
-async function api(path, options = {}) {
-  let response;
-  try {
-    response = await fetch(path, {
-      credentials: "same-origin",
-      headers: {
-        accept: "application/json",
-        ...(options.body ? { "content-type": "application/json" } : {}),
-        ...(options.headers || {}),
-      },
-      ...options,
-    });
-  } catch {
-    const error = new Error("Netzwerkfehler: Verbindung zum Server fehlgeschlagen. Bitte Verbindung prüfen und erneut versuchen.");
-    error.status = 0;
-    throw error;
-  }
-  let payload = {};
-  try {
-    payload = await response.json();
-  } catch {
-    // Keep the HTTP error.
-  }
-  if (!response.ok) {
-    const error = new Error(payload.error || `Anfrage fehlgeschlagen (${response.status}).`);
-    error.status = response.status;
-    throw error;
-  }
-  return payload;
 }
 
 function renderMember(data) {

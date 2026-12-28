@@ -1,4 +1,16 @@
 import { CfAccessVerifier } from "./cf-access-web.mjs";
+import {
+  MAX_BODY_BYTES,
+  CSP,
+  securityHeaders,
+  jsonResponse,
+  etagMatches,
+  requestOriginAllowed,
+  clientIp,
+  readJson,
+} from "./http.mjs";
+import { respondWithPublicData } from "./public-cache.mjs";
+export { MAX_BODY_BYTES, CSP, securityHeaders } from "./http.mjs";
 import { sanitizeRichText } from "./html-sanitizer.mjs";
 import { validatePhotoAlbumUrl } from "./photo-album.mjs";
 import {
@@ -23,7 +35,6 @@ import {
   findTodoById,
   getSetting,
   getEvent,
-  getPublicRevision,
   getContentBlocks,
   getRegistrationByInvitation,
   getStats,
@@ -92,7 +103,6 @@ import {
   verifyInviteCode,
 } from "./web-security.mjs";
 
-export const MAX_BODY_BYTES = 64 * 1024;
 const SESSION_DAYS = 7;
 const OTP_MINUTES = 15;
 const DUMMY_PACKED_CODE = `pbkdf2:${"00".repeat(16)}:${"00".repeat(32)}`;
@@ -173,105 +183,7 @@ function parsePhotoAlbum(raw) {
   return { ok: false, error: "Fotoalbum-Einstellung ist ungültig." };
 }
 
-export const CSP = [
-  "default-src 'self'",
-  "base-uri 'none'",
-  "frame-ancestors 'none'",
-  "form-action 'self'",
-  "script-src-attr 'none'",
-  "img-src 'self' data: https:",
-  "style-src 'self'",
-  "script-src 'self'",
-  "connect-src 'self'",
-  "font-src 'self'",
-  "object-src 'none'",
-].join("; ");
-
-export function securityHeaders(extra = {}) {
-  return {
-    "Content-Security-Policy": CSP,
-    "Referrer-Policy": "strict-origin-when-cross-origin",
-    "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-    ...extra,
-  };
-}
-
-function etagMatches(request, etag) {
-  const header = request.headers.get("if-none-match");
-  if (!header) return false;
-  return header.split(",").some((raw) => {
-    const value = raw.trim();
-    return value === "*" || value === etag || value === `W/${etag}`;
-  });
-}
-
-const PUBLIC_CACHE_HEADERS = { "Cache-Control": "public, max-age=0, must-revalidate" };
-
-const PUBLIC_REPRESENTATION_VERSION = "v2";
-
-async function publicEtag(secret, { variant, revision, mailReady = false }) {
-  const material = `${PUBLIC_REPRESENTATION_VERSION}|${variant}|${revision}|${mailReady ? 1 : 0}`;
-  return `"${await hmacHex(material, secret)}"`;
-}
-
-// Liest Daten und Revision konsistent: Revision vorher/nachher vergleichen;
-// bei paralleler Änderung bounded neu laden. null = kein konsistenter Snapshot.
-async function loadConsistentPublic(db, loadFn, startRevision = null, maxAttempts = 3) {
-  let revision = startRevision === null ? await getPublicRevision(db) : startRevision;
-  if (revision === null) return null;
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const data = await loadFn();
-    const after = await getPublicRevision(db);
-    if (after === null) return null;
-    if (after === revision) return { revision, data };
-    revision = after;
-  }
-  return null;
-}
-
-const PUBLIC_UNAVAILABLE = () =>
-  jsonResponse(503, { error: "Öffentliche Daten werden gerade aktualisiert. Bitte erneut versuchen." });
-
-async function publicJsonResponse(db, request, sessionSecret, { variant, mailReady = false, loadFn }) {
-  let revision;
-  try {
-    revision = await getPublicRevision(db);
-  } catch {
-    revision = null;
-  }
-  if (revision === null) return PUBLIC_UNAVAILABLE();
-  const precheckEtag = await publicEtag(sessionSecret, { variant, revision, mailReady });
-  if (etagMatches(request, precheckEtag)) {
-    return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: precheckEtag }) });
-  }
-  let snapshot;
-  try {
-    snapshot = await loadConsistentPublic(db, loadFn, revision);
-  } catch {
-    snapshot = null;
-  }
-  if (!snapshot) {
-    // Kein konsistenter Snapshot: niemals falschen Validator/Response liefern.
-    return PUBLIC_UNAVAILABLE();
-  }
-  const etag = await publicEtag(sessionSecret, { variant, revision: snapshot.revision, mailReady });
-  return jsonResponse(200, snapshot.data, { ...PUBLIC_CACHE_HEADERS, ETag: etag });
-}
-
 let lastMaintenanceMs = 0;
-
-function jsonResponse(status, payload, extraHeaders = {}) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: securityHeaders({
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store",
-      ...extraHeaders,
-    }),
-  });
-}
 
 function formatCode(raw) {
   return raw.match(/.{1,4}/g).join("-");
@@ -318,40 +230,6 @@ function parseConfiguredOrigins(value) {
     .split(",")
     .map(normalizeOrigin)
     .filter(Boolean);
-}
-
-function requestOriginAllowed(request, allowedOrigins) {
-  const origin = request.headers.get("origin");
-  if (origin) return allowedOrigins.has(origin);
-  const site = request.headers.get("sec-fetch-site");
-  return !site || site === "same-origin" || site === "none";
-}
-
-function clientIp(request, trustProxy) {
-  if (trustProxy) {
-    const cfIp = request.headers.get("cf-connecting-ip");
-    if (cfIp && cfIp.trim()) return cfIp.trim();
-  }
-  return request.headers.get("x-client-ip") || "unknown";
-}
-
-async function readJson(request) {
-  const type = String(request.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-  if (type !== "application/json") return { ok: false, status: 415, error: "JSON erwartet." };
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
-    return { ok: false, status: 413, error: "Anfrage zu groß." };
-  }
-  if (!text.trim()) return { ok: true, body: {} };
-  try {
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { ok: false, status: 400, error: "JSON-Objekt erwartet." };
-    }
-    return { ok: true, body: parsed };
-  } catch {
-    return { ok: false, status: 400, error: "Ungültiges JSON." };
-  }
 }
 
 function parseDateOrNull(value) {
@@ -449,7 +327,7 @@ export async function handleApiRequest(request, env, options = {}) {
 
   if (method === "GET" && pathname === "/api/event") {
     const mailReady = getMailProvider(env) !== "none";
-    return publicJsonResponse(db, request, sessionSecret, {
+    return respondWithPublicData(db, request, sessionSecret, {
       variant: "event",
       mailReady,
       loadFn: async () => ({ event: publicEvent(await getEvent(db)), mailReady }),
@@ -457,7 +335,7 @@ export async function handleApiRequest(request, env, options = {}) {
   }
 
   if (method === "GET" && pathname === "/api/content") {
-    return publicJsonResponse(db, request, sessionSecret, {
+    return respondWithPublicData(db, request, sessionSecret, {
       variant: "content",
       loadFn: async () => {
         const [rows, albumSetting, event] = await Promise.all([
@@ -474,7 +352,7 @@ export async function handleApiRequest(request, env, options = {}) {
   // ETag/304 vermeidet erneute Übertragung unveränderter Daten. Keine privaten Felder.
   if (method === "GET" && pathname === "/api/public") {
     const mailReady = getMailProvider(env) !== "none";
-    return publicJsonResponse(db, request, sessionSecret, {
+    return respondWithPublicData(db, request, sessionSecret, {
       variant: "public",
       mailReady,
       loadFn: async () => {

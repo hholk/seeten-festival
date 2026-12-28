@@ -1,4 +1,5 @@
 /* Trello-ähnliches Todo-Board für den Adminbereich. */
+import { computeTodoKeyboardMove } from "./todo-keyboard.js";
 
 const PRIORITY_LABELS = { low: "Niedrig", medium: "Mittel", high: "Hoch", urgent: "Dringend" };
 const LABEL_DEFS = {
@@ -523,30 +524,12 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   // zwischen Listen (links/rechts) und innerhalb einer Liste (hoch/runter) bewegen.
   async function moveTodoByKeyboard(todo, key) {
     if (state.keyboardMoveBusy) return;
-    const sameList = state.todos
-      .filter((item) => item.status === todo.status)
-      .sort((a, b) => Number(a.position || 0) - Number(b.position || 0));
-    let targetListId = todo.status;
-    let targetPosition = Number(todo.position || 0);
-    if (key === "ArrowLeft" || key === "ArrowRight") {
-      const index = state.lists.findIndex((list) => list.id === todo.status);
-      const nextIndex = index + (key === "ArrowRight" ? 1 : -1);
-      if (index < 0 || nextIndex < 0 || nextIndex >= state.lists.length) {
-        notify(key === "ArrowRight" ? "Keine Liste rechts vorhanden." : "Keine Liste links vorhanden.", "error");
-        return;
-      }
-      targetListId = state.lists[nextIndex].id;
-      const targetCount = state.todos.filter((item) => item.status === targetListId).length;
-      targetPosition = Math.min(targetPosition, targetCount);
-    } else {
-      const index = sameList.findIndex((item) => item.id === todo.id);
-      const nextIndex = index + (key === "ArrowDown" ? 1 : -1);
-      if (index < 0 || nextIndex < 0 || nextIndex >= sameList.length) {
-        notify(key === "ArrowDown" ? "Karte ist bereits ganz unten." : "Karte ist bereits ganz oben.", "error");
-        return;
-      }
-      targetPosition = nextIndex;
+    const move = computeTodoKeyboardMove({ lists: state.lists, todos: state.todos, todo, key });
+    if (!move.ok) {
+      notify(move.message, "error");
+      return;
     }
+    const { targetListId, targetPosition } = move;
     state.keyboardMoveBusy = true;
     state.focusTodoId = todo.id;
     try {
