@@ -669,18 +669,34 @@ export async function claimNewsletterRecipients(db, campaignId, limit, claimId, 
   return recipientRows || [];
 }
 
-export async function isNewsletterRecipientStillEligible(db, campaignId, invitationId, claimId) {
+export async function getNewsletterSendAuthorization(db, campaignId, invitationId, claimId, actor, nowMs = Date.now()) {
   const row = await db
     .prepare(
-      `SELECT 1 AS ok
+      `SELECT cr.status, cr.claim_id, cr.claimed_at, i.id AS invitation_exists, i.email, i.newsletter, i.revoked_at,
+              COALESCE(NULLIF(r.display_name, ''), i.name, '') AS name,
+              c.state AS campaign_state, c.actor AS campaign_actor
        FROM newsletter_campaign_recipients cr
-       JOIN invitations i ON i.id = cr.invitation_id
-       WHERE cr.campaign_id = ? AND cr.invitation_id = ? AND cr.status = 'claimed' AND cr.claim_id = ?
-         AND i.revoked_at IS NULL AND i.newsletter = 'on' AND i.email IS NOT NULL AND i.email <> ''`,
+       LEFT JOIN invitations i ON i.id = cr.invitation_id
+       LEFT JOIN registrations r ON r.invitation_id = cr.invitation_id
+       LEFT JOIN newsletter_campaigns c ON c.id = cr.campaign_id
+       WHERE cr.campaign_id = ? AND cr.invitation_id = ?`,
     )
-    .bind(campaignId, invitationId, claimId)
+    .bind(campaignId, invitationId)
     .first();
-  return Boolean(row);
+  if (!row) return { status: "lost" };
+  if (row.campaign_state !== "ready" || normalizeEmail(row.campaign_actor || "") !== normalizeEmail(actor)) {
+    return { status: "lost" };
+  }
+  if (row.status !== "claimed" || row.claim_id !== claimId) return { status: "lost" };
+  const claimedAtMs = row.claimed_at ? new Date(row.claimed_at).getTime() : NaN;
+  if (!Number.isFinite(claimedAtMs) || claimedAtMs <= nowMs - NEWSLETTER_CLAIM_STALE_MS) return { status: "lost" };
+  if (!row.invitation_exists) return { status: "ineligible", reason: "invitation_deleted" };
+  if (row.revoked_at) return { status: "ineligible", reason: "revoked" };
+  if (row.newsletter !== "on") return { status: "ineligible", reason: "not_subscribed" };
+  const email = typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
+  if (!email) return { status: "ineligible", reason: "email_missing" };
+  // Frische, aktuell autorisierte Adresse/Name – nicht der beim Claim gecachte Stand.
+  return { status: "eligible", email, name: row.name || "" };
 }
 
 export async function markNewsletterRecipients(db, campaignId, claimId, updates, nowMs = Date.now()) {
@@ -846,13 +862,34 @@ async function runStatements(db, statements) {
 // Snapshot-basiertes Ranking (CTE + ROW_NUMBER), damit sich die Zeilen
 // innerhalb eines UPDATE nicht gegenseitig während der Iteration beeinflussen.
 const NORMALIZE_TODOS_SQL = `WITH ranked AS (
-  SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+  SELECT id, position AS old_position, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
   FROM todos WHERE status = ?
 )
-UPDATE todos SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id)
-WHERE status = ? AND id IN (SELECT id FROM ranked)`;
+UPDATE todos
+SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id),
+    revision = revision + 1
+WHERE status = ?
+  AND id IN (SELECT id FROM ranked)
+  AND position != (SELECT new_position FROM ranked WHERE ranked.id = todos.id)`;
 
-function normalizeTodosStatement(db, listId) {
+function normalizeTodosStatement(db, listId, gate = null) {
+  if (gate) {
+    return db
+      .prepare(
+        `WITH ranked AS (
+           SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+           FROM todos WHERE status = ?
+         )
+         UPDATE todos
+         SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id),
+             revision = revision + 1
+         WHERE status = ?
+           AND id IN (SELECT id FROM ranked)
+           AND position != (SELECT new_position FROM ranked WHERE ranked.id = todos.id)
+           AND EXISTS (SELECT 1 FROM todos g WHERE g.id = ? AND g.mutation_token = ?)`,
+      )
+      .bind(listId, listId, gate.id, gate.token);
+  }
   return db.prepare(NORMALIZE_TODOS_SQL).bind(listId, listId);
 }
 
@@ -860,8 +897,31 @@ const NORMALIZE_LISTS_SQL = `WITH ranked AS (
   SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
   FROM todo_lists
 )
-UPDATE todo_lists SET position = (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)
-WHERE id IN (SELECT id FROM ranked)`;
+UPDATE todo_lists
+SET position = (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id),
+    revision = revision + 1
+WHERE id IN (SELECT id FROM ranked)
+  AND position != (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)`;
+
+function normalizeListsStatement(db, gate = null) {
+  if (gate) {
+    return db
+      .prepare(
+        `WITH ranked AS (
+           SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+           FROM todo_lists
+         )
+         UPDATE todo_lists
+         SET position = (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id),
+             revision = revision + 1
+         WHERE id IN (SELECT id FROM ranked)
+           AND position != (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)
+           AND EXISTS (SELECT 1 FROM todo_lists g WHERE g.id = ? AND g.mutation_token = ?)`,
+      )
+      .bind(gate.id, gate.token);
+  }
+  return db.prepare(NORMALIZE_LISTS_SQL);
+}
 
 function parseLabels(raw) {
   if (Array.isArray(raw)) return raw.filter((key) => TODO_LABEL_SET.has(key));
@@ -1096,11 +1156,16 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
       ),
     db
       .prepare(
-        `UPDATE todos SET position = (
+        `UPDATE todos
+         SET position = (
            SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
-         ) WHERE status = ? AND id IN (SELECT value FROM json_each(?))`,
+         ), revision = revision + 1
+         WHERE status = ? AND id IN (SELECT value FROM json_each(?))
+           AND position != (
+             SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
+           )`,
       )
-      .bind(JSON.stringify(finalOrder), listId, JSON.stringify(finalOrder)),
+      .bind(JSON.stringify(finalOrder), listId, JSON.stringify(finalOrder), JSON.stringify(finalOrder)),
     normalizeTodosStatement(db, listId),
   ];
   checklist.items.forEach((item, index) => {
@@ -1139,7 +1204,6 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
 
   const now = nowIso(nowMs);
   const sourceList = currentRow.status;
-  const statements = [];
   const movedList = sourceList !== targetList;
   const explicitlyPositioned = normalized.todo.position !== null;
   const explicitDue = patch.due_date !== undefined || patch.dueDate !== undefined;
@@ -1164,7 +1228,7 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
   }
 
   let finalPosition = Number(currentRow.position || 0);
-  let targetOrder = null;
+  const targetOrder = [];
   if (movedList || explicitlyPositioned) {
     const targetRows = await db
       .prepare("SELECT id FROM todos WHERE status = ? AND id != ? ORDER BY position ASC, created_at ASC, id ASC")
@@ -1174,82 +1238,102 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
     finalPosition = explicitlyPositioned
       ? Math.min(normalized.todo.position, targetIds.length)
       : targetIds.length;
-    targetOrder = [...targetIds.slice(0, finalPosition), id, ...targetIds.slice(finalPosition)];
+    targetOrder.push(...targetIds.slice(0, finalPosition), id, ...targetIds.slice(finalPosition));
   }
 
-  // Atomarer CAS: nur wenn die gelesene Revision noch aktuell ist. Disjunkte
-  // parallele Patches verlieren so nie stillschweigend eine Änderung.
-  const casResult = await db
-    .prepare(
-      `UPDATE todos
-       SET title = ?, assignee = ?, due_date = ?, status = ?, details = ?, priority = ?, labels = ?, position = ?,
-           revision = revision + 1, updated_at = ?
-       WHERE id = ? AND revision = ?`,
-    )
-    .bind(
-      next.title,
-      next.assignee,
-      next.due_date,
-      targetList,
-      next.details,
-      next.priority,
-      next.labels,
-      finalPosition,
-      now,
-      id,
-      expectedRevision,
-    )
-    .run();
-  if (Number(casResult?.meta?.changes || 0) !== 1) {
-    return {
-      ok: false,
-      conflict: true,
-      todo: await findTodoById(db, id),
-      error: "Todo wurde zwischenzeitlich geändert. Bitte neu laden.",
-    };
-  }
-
+  const token = crypto.randomUUID();
+  const gateSql = "EXISTS (SELECT 1 FROM todos g WHERE g.id = ? AND g.mutation_token = ?)";
+  const gate = () => [id, token];
+  const statements = [
+    // Atomarer CAS mit eindeutigem Gate-Token. Alle Folgeoperationen sind an
+    // dieses Token gebunden: ein CAS-Loser (oder Fehler) ändert nichts anderes.
+    db
+      .prepare(
+        `UPDATE todos
+         SET title = ?, assignee = ?, due_date = ?, status = ?, details = ?, priority = ?, labels = ?, position = ?,
+             revision = revision + 1, mutation_token = ?, updated_at = ?
+         WHERE id = ? AND revision = ?`,
+      )
+      .bind(
+        next.title,
+        next.assignee,
+        next.due_date,
+        targetList,
+        next.details,
+        next.priority,
+        next.labels,
+        finalPosition,
+        token,
+        now,
+        id,
+        expectedRevision,
+      ),
+  ];
   if (movedList || explicitlyPositioned) {
     statements.push(
       db
         .prepare(
-          `UPDATE todos SET position = (
+          `UPDATE todos
+           SET position = (
              SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
-           ) WHERE status = ? AND id IN (SELECT value FROM json_each(?))`,
+           ), revision = revision + 1
+           WHERE status = ? AND id IN (SELECT value FROM json_each(?))
+             AND ${gateSql}
+             AND position != (
+               SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
+             )`,
         )
-        .bind(JSON.stringify(targetOrder), targetList, JSON.stringify(targetOrder)),
-      normalizeTodosStatement(db, targetList),
+        .bind(JSON.stringify(targetOrder), targetList, JSON.stringify(targetOrder), ...gate(), JSON.stringify(targetOrder)),
+      normalizeTodosStatement(db, targetList, { id, token }),
     );
-    if (movedList) statements.push(normalizeTodosStatement(db, sourceList));
+    if (movedList) statements.push(normalizeTodosStatement(db, sourceList, { id, token }));
   }
   if (checklist.changed) {
     const existingIds = new Set((currentChecklists.get(id) || []).map((item) => item.id));
     const keptIds = new Set(checklist.items.map((item) => item.id));
     for (const oldId of existingIds) {
       if (!keptIds.has(oldId)) {
-        statements.push(db.prepare("DELETE FROM todo_checklist_items WHERE id = ? AND todo_id = ?").bind(oldId, id));
+        statements.push(
+          db
+            .prepare(`DELETE FROM todo_checklist_items WHERE id = ? AND todo_id = ? AND ${gateSql}`)
+            .bind(oldId, id, ...gate()),
+        );
       }
     }
     checklist.items.forEach((item, index) => {
       if (existingIds.has(item.id)) {
         statements.push(
           db
-            .prepare("UPDATE todo_checklist_items SET text = ?, done = ?, position = ?, updated_at = ? WHERE id = ? AND todo_id = ?")
-            .bind(item.text, item.done, index, now, item.id, id),
+            .prepare(
+              `UPDATE todo_checklist_items SET text = ?, done = ?, position = ?, updated_at = ?
+               WHERE id = ? AND todo_id = ? AND ${gateSql}`,
+            )
+            .bind(item.text, item.done, index, now, item.id, id, ...gate()),
         );
       } else {
         statements.push(
           db
             .prepare(
               `INSERT INTO todo_checklist_items (id, todo_id, text, done, position, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+               SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${gateSql}`,
             )
-            .bind(item.id, id, item.text, item.done, index, now, now),
+            .bind(item.id, id, item.text, item.done, index, now, now, ...gate()),
         );
       }
     });
   }
-  if (statements.length) await runStatements(db, statements);
+  statements.push(db.prepare("UPDATE todos SET mutation_token = NULL WHERE id = ? AND mutation_token = ?").bind(id, token));
+  const results = await runStatements(db, statements);
+  if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
+    const current = await findTodoById(db, id);
+    if (!current) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
+    return {
+      ok: false,
+      conflict: true,
+      todo: current,
+      error: "Todo wurde zwischenzeitlich geändert. Bitte neu laden.",
+    };
+  }
   const fresh = await findTodoById(db, id);
   if (!fresh) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
   return { ok: true, todo: fresh };
@@ -1297,12 +1381,17 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
       .bind(id, title, position, now, now),
     db
       .prepare(
-        `UPDATE todo_lists SET position = (
+        `UPDATE todo_lists
+         SET position = (
            SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
-         ) WHERE id IN (SELECT value FROM json_each(?))`,
+         ), revision = revision + 1
+         WHERE id IN (SELECT value FROM json_each(?))
+           AND position != (
+             SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
+           )`,
       )
-      .bind(JSON.stringify(order), JSON.stringify(order)),
-    db.prepare(NORMALIZE_LISTS_SQL),
+      .bind(JSON.stringify(order), JSON.stringify(order), JSON.stringify(order)),
+    normalizeListsStatement(db),
   ]);
   return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
 }
@@ -1334,33 +1423,47 @@ export async function updateTodoList(db, id, patch, nowMs = Date.now()) {
     return { ok: false, error: "Ungültige Revision." };
   }
   const now = nowIso(nowMs);
-  const casResult = await db
-    .prepare(
-      "UPDATE todo_lists SET title = ?, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?",
-    )
-    .bind(title, position, now, id, expectedRevision)
-    .run();
-  if (Number(casResult?.meta?.changes || 0) !== 1) {
-    return {
-      ok: false,
-      conflict: true,
-      list: (await listTodoLists(db)).find((list) => list.id === id) || null,
-      error: "Liste wurde zwischenzeitlich geändert. Bitte neu laden.",
-    };
-  }
+  const token = crypto.randomUUID();
+  const statements = [
+    db
+      .prepare(
+        `UPDATE todo_lists
+         SET title = ?, position = ?, revision = revision + 1, mutation_token = ?, updated_at = ?
+         WHERE id = ? AND revision = ?`,
+      )
+      .bind(title, position, token, now, id, expectedRevision),
+  ];
   if (reorder) {
     const order = lists.map((list) => list.id).filter((listId) => listId !== id);
     order.splice(position, 0, id);
-    await runStatements(db, [
+    statements.push(
       db
         .prepare(
-          `UPDATE todo_lists SET position = (
+          `UPDATE todo_lists
+           SET position = (
              SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
-           ) WHERE id IN (SELECT value FROM json_each(?))`,
+           ), revision = revision + 1
+           WHERE id IN (SELECT value FROM json_each(?))
+             AND EXISTS (SELECT 1 FROM todo_lists g WHERE g.id = ? AND g.mutation_token = ?)
+             AND position != (
+               SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
+             )`,
         )
-        .bind(JSON.stringify(order), JSON.stringify(order)),
-      db.prepare(NORMALIZE_LISTS_SQL),
-    ]);
+        .bind(JSON.stringify(order), JSON.stringify(order), id, token, JSON.stringify(order)),
+      normalizeListsStatement(db, { id, token }),
+    );
+  }
+  statements.push(db.prepare("UPDATE todo_lists SET mutation_token = NULL WHERE id = ? AND mutation_token = ?").bind(id, token));
+  const results = await runStatements(db, statements);
+  if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
+    const current = (await listTodoLists(db)).find((list) => list.id === id) || null;
+    if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+    return {
+      ok: false,
+      conflict: true,
+      list: current,
+      error: "Liste wurde zwischenzeitlich geändert. Bitte neu laden.",
+    };
   }
   return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
 }
@@ -1380,13 +1483,18 @@ export async function deleteTodoList(db, id, nowMs = Date.now()) {
         "UPDATE todos SET position = position + (SELECT COUNT(*) FROM todos WHERE status = ?) WHERE status = ?",
       )
       .bind(target.id, id),
-    db.prepare("UPDATE todos SET status = ?, updated_at = ? WHERE status = ?").bind(target.id, now, id),
+    db
+      .prepare("UPDATE todos SET status = ?, revision = revision + 1, updated_at = ? WHERE status = ?")
+      .bind(target.id, now, id),
     normalizeTodosStatement(db, target.id),
     db.prepare("DELETE FROM todo_lists WHERE id = ?").bind(id),
-    db.prepare("UPDATE todo_lists SET position = position - 1 WHERE position > ?").bind(current.position),
-    db.prepare(NORMALIZE_LISTS_SQL),
+    db.prepare("UPDATE todo_lists SET position = position - 1, revision = revision + 1 WHERE position > ?").bind(current.position),
+    normalizeListsStatement(db),
   ]);
   const movedCards = Number(results?.[1]?.meta?.changes ?? 0);
+  if (Number(results?.[3]?.meta?.changes ?? 0) !== 1) {
+    return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  }
   return { ok: true, movedCards, targetListId: target.id };
 }
 

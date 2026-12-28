@@ -342,8 +342,19 @@ test("Todo B2: parallele Creates/Moves/Deletes liefern eindeutige konsistente Po
       updateTodo(db, ids[5], { position: 0, expectedRevision: created[5].todo.revision }, 5000),
       updateTodo(db, ids[6], { position: 0, expectedRevision: created[6].todo.revision }, 5000),
     ]);
-    assert.equal(m1.ok, true);
-    assert.equal(m2.ok, true);
+    const moves = [m1, m2];
+    assert.ok(moves.some((m) => m.ok), "mindestens ein Move muss gewinnen");
+    for (const move of moves.filter((m) => !m.ok)) {
+      assert.equal(move.conflict, true, "unterlegener Move muss explizit konfliktieren");
+      assert.ok(move.todo && Number.isSafeInteger(move.todo.revision));
+    }
+    // Konflikt-Move mit frischer Revision wiederholen (wie UI nach Reload).
+    for (const move of moves) {
+      if (move.ok) continue;
+      const target = move.todo;
+      const retry = await updateTodo(db, target.id, { position: 0, expectedRevision: target.revision }, 5500);
+      assert.equal(retry.ok, true, JSON.stringify(retry));
+    }
     rows = db.sqlite.prepare("SELECT id, position FROM todos WHERE status = 'open' ORDER BY position, created_at, id").all();
     assert.deepEqual(rows.map((r) => Number(r.position)), Array.from({ length: 10 }, (_, i) => i));
     assert.equal(new Set(rows.map((r) => r.id)).size, 10);
@@ -592,6 +603,220 @@ test("Newsletter B1: paralleler Continue während Start liefert nie 500 oder dop
     assert.ok([200, 404].includes(cont.status), `Unerwarteter Continue-Status ${cont.status}`);
     assert.equal(new Set(h.sentEmails.map((m) => m.to)).size, h.sentEmails.length, "keine Doppelzustellung");
     assert.ok(h.sentEmails.length >= 1 && h.sentEmails.length <= 2);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Todo B2: Checklisten-Fehler rollt CAS vollständig zurück (ein atomarer Batch)", async () => {
+  const db = openSqliteD1(":memory:");
+  try {
+    const created = await createTodo(db, { title: "Original", details: "old", status: "open" }, "a@example.test", 1000);
+    const id = created.todo.id;
+    db.sqlite.exec(
+      "CREATE TRIGGER fail_checklist BEFORE INSERT ON todo_checklist_items BEGIN SELECT RAISE(ABORT, 'synthetic checklist fault'); END;",
+    );
+    await assert.rejects(
+      updateTodo(db, id, { title: "Changed", expectedRevision: 1, checklist: [{ text: "Point", done: false }] }, 2000),
+    );
+    const after = await findTodoById(db, id);
+    assert.equal(after.title, "Original");
+    assert.equal(after.revision, 1);
+    assert.equal(after.checklist.length, 0);
+    assert.equal(after.position, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("Todo B2: CAS-Loser verändert weder Checkliste noch Positionen; Geschwister-Revision steigt", async () => {
+  const db = openSqliteD1(":memory:");
+  try {
+    const a = await createTodo(db, { title: "A", status: "open" }, "a@example.test", 1000);
+    const b = await createTodo(db, { title: "B", status: "open" }, "a@example.test", 1001);
+    const win = await updateTodo(db, a.todo.id, { title: "A neu", expectedRevision: 1 }, 2000);
+    assert.equal(win.ok, true);
+    const loser = await updateTodo(
+      db,
+      a.todo.id,
+      { position: 1, expectedRevision: 1, checklist: [{ text: "darf nicht ankommen", done: false }] },
+      2000,
+    );
+    assert.equal(loser.ok, false);
+    assert.equal(loser.conflict, true);
+    const freshA = await findTodoById(db, a.todo.id);
+    assert.equal(freshA.title, "A neu");
+    assert.equal(freshA.checklist.length, 0);
+    assert.equal(freshA.revision, 2);
+    assert.equal(freshA.position, 0);
+
+    // B wird durch den Move von A nach unten verschoben → Revision muss steigen.
+    const moved = await updateTodo(db, a.todo.id, { position: 1, expectedRevision: 2 }, 3000);
+    assert.equal(moved.ok, true);
+    const freshB = await findTodoById(db, b.todo.id);
+    assert.equal(freshB.position, 0);
+    assert.ok(freshB.revision > 1, "verschobene Karte braucht neue Revision");
+    const staleB = await updateTodo(db, b.todo.id, { title: "B stale", expectedRevision: 1 }, 4000);
+    assert.equal(staleB.ok, false);
+    assert.equal(staleB.conflict, true);
+  } finally {
+    db.close();
+  }
+});
+
+test("Newsletter B1: geänderte E-Mail zwischen Claim und Send wird frisch verwendet", async () => {
+  const { verifier, pair } = createVerifier();
+  const delivered = [];
+  let h;
+  h = await makeHarness({
+    cfVerifier: verifier,
+    sendMail: async (mail) => {
+      delivered.push(mail);
+      if (mail.to === "first@example.com") {
+        h.server.appDb
+          .prepare("UPDATE invitations SET email = ? WHERE email = ?")
+          .bind("changed-second@example.com", "second@example.com")
+          .run();
+      }
+    },
+  });
+  try {
+    const owner = ownerHeaders(pair);
+    await seedInvitations(h, owner, ["first@example.com", "second@example.com"]);
+    const res = await request(h.base, "/admin/api/newsletter/send", {
+      method: "POST",
+      headers: owner,
+      body: {
+        subject: "Frische Adresse",
+        text: "Text",
+        audience: "all",
+        campaignId: "camp-fresh",
+        idempotencyKey: "camp-fresh:start",
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.deepEqual(delivered.map((m) => m.to), ["first@example.com", "changed-second@example.com"]);
+    assert.equal(res.data.sent, 2);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Newsletter B1: DB-Fehler bei Eligibility ist transient/unknown, keine falsche Abmeldung", async () => {
+  const { verifier, pair } = createVerifier();
+  const delivered = [];
+  const h = await makeHarness({
+    cfVerifier: verifier,
+    sendMail: async (mail) => delivered.push(mail),
+  });
+  try {
+    const owner = ownerHeaders(pair);
+    await seedInvitations(h, owner, ["only@example.com"]);
+    const originalPrepare = h.server.appDb.prepare.bind(h.server.appDb);
+    let failAuthOnce = true;
+    h.server.appDb.prepare = (sql) => {
+      const stmt = originalPrepare(sql);
+      if (!sql.includes("campaign_state")) return stmt;
+      return {
+        bind: (...params) => {
+          const bound = stmt.bind(...params);
+          return {
+            first: async () => {
+              if (failAuthOnce) {
+                failAuthOnce = false;
+                throw new Error("synthetic eligibility db fault");
+              }
+              return bound.first();
+            },
+          };
+        },
+      };
+    };
+    const res = await request(h.base, "/admin/api/newsletter/send", {
+      method: "POST",
+      headers: owner,
+      body: {
+        subject: "Transient",
+        text: "Text",
+        audience: "all",
+        campaignId: "camp-transient",
+        idempotencyKey: "camp-transient:start",
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(delivered.length, 0);
+    assert.equal(res.data.sent, 0);
+    assert.equal(res.data.unknown, 1);
+    assert.equal(res.data.skipped, 0);
+    assert.equal(res.data.counts.unknown, 1);
+    assert.equal(res.data.counts.skipped, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Newsletter B1: abgelaufener/entzogener Claim führt nicht zu falschem sent oder Doppelversand", async () => {
+  const { verifier, pair } = createVerifier();
+  const delivered = [];
+  let h;
+  h = await makeHarness({
+    cfVerifier: verifier,
+    sendMail: async (mail) => {
+      delivered.push(mail);
+      if (mail.to === "first@example.com") {
+        h.server.appDb
+          .prepare(
+            "UPDATE newsletter_campaign_recipients SET status = 'unknown', claim_id = NULL, error = 'claim_expired' WHERE invitation_id = (SELECT id FROM invitations WHERE email = ?)",
+          )
+          .bind("second@example.com")
+          .run();
+      }
+    },
+  });
+  try {
+    const owner = ownerHeaders(pair);
+    await seedInvitations(h, owner, ["first@example.com", "second@example.com"]);
+    const res = await request(h.base, "/admin/api/newsletter/send", {
+      method: "POST",
+      headers: owner,
+      body: {
+        subject: "Claim",
+        text: "Text",
+        audience: "all",
+        campaignId: "camp-claim",
+        idempotencyKey: "camp-claim:start",
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.deepEqual(delivered.map((m) => m.to), ["first@example.com"]);
+    assert.equal(res.data.sent, 1);
+    assert.equal(res.data.unknown, 1);
+    assert.equal(res.data.counts.sent, 1);
+    assert.equal(res.data.counts.unknown, 1);
+    assert.equal(res.data.done, true);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Todo B2: paralleles Löschen derselben Liste ist deterministisch ohne Waisen", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = ownerHeaders(pair);
+    const list = await request(h.base, "/admin/api/todo-lists", { method: "POST", headers: owner, body: { title: "Doppelt" } });
+    await request(h.base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "Karte", status: list.data.list.id } });
+    const [d1, d2] = await Promise.all([
+      request(h.base, `/admin/api/todo-lists/${list.data.list.id}`, { method: "DELETE", headers: owner }),
+      request(h.base, `/admin/api/todo-lists/${list.data.list.id}`, { method: "DELETE", headers: owner }),
+    ]);
+    const statuses = [d1.status, d2.status].sort();
+    assert.deepEqual(statuses, [200, 404]);
+    const todos = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.equal(todos.data.todos.length, 1);
+    assert.notEqual(todos.data.todos[0].status, list.data.list.id);
+    const lists = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.equal(lists.data.lists.some((l) => l.id === list.data.list.id), false);
   } finally {
     await h.close();
   }

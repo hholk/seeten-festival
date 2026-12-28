@@ -38,7 +38,7 @@ import {
   findNewsletterCampaign,
   getNewsletterCampaignState,
   claimNewsletterRecipients,
-  isNewsletterRecipientStillEligible,
+  getNewsletterSendAuthorization,
   markNewsletterRecipients,
   createNewsletterRequest,
   completeNewsletterRequest,
@@ -1049,43 +1049,48 @@ export async function handleApiRequest(request, env, options = {}) {
       const claimId = crypto.randomUUID();
       const claimedRows = await claimNewsletterRecipients(db, campaignId, batchLimit, claimId, nowMs);
 
-      const updates = [];
-      const eligible = [];
-      for (const row of claimedRows) {
-        const currentlyEligible =
-          !row.revoked_at && row.newsletter === "on" && typeof row.email === "string" && row.email.trim() !== "";
-        if (!currentlyEligible) {
-          updates.push({ invitation_id: row.invitation_id, status: "skipped", error: "not_subscribed_or_revoked" });
-          continue;
-        }
-        eligible.push({
-          invitation_id: row.invitation_id,
-          email: String(row.email).trim().toLowerCase(),
-          name: row.name || "",
-          unsubscribeUrl: `${appOrigin}/abmelden#id=${row.invitation_id}&token=${await unsubscribeToken(row.invitation_id)}`,
-        });
-      }
-
       let batchSent = 0;
       let batchFailed = 0;
       let batchUnknown = 0;
-      let batchSkipped = updates.filter((u) => u.status === "skipped").length;
+      let batchSkipped = 0;
       const failures = [];
+      const persistOutcome = async (update) => {
+        await markNewsletterRecipients(db, campaignId, claimId, [update], nowMs);
+      };
       // Jeder Empfänger wird unmittelbar vor dem tatsächlichen Provider-Aufruf
-      // erneut auf Opt-in/Revocation und aktiven Claim geprüft. Sequenziell, damit
-      // ein Opt-out während des Batches spätere Empfänger sicher noch stoppt.
-      for (const recipient of eligible) {
-        let stillEligible = false;
+      // frisch autorisiert (Claim, Kampagne/Actor, Opt-in/Revocation, aktuelle
+      // Adresse). Outcomes werden sofort persistiert.
+      for (const claimed of claimedRows) {
+        let auth;
         try {
-          stillEligible = await isNewsletterRecipientStillEligible(db, campaignId, recipient.invitation_id, claimId);
+          auth = await getNewsletterSendAuthorization(db, campaignId, claimed.invitation_id, claimId, actor, nowMs);
         } catch {
-          stillEligible = false;
+          auth = { status: "transient" };
         }
-        if (!stillEligible) {
-          batchSkipped += 1;
-          updates.push({ invitation_id: recipient.invitation_id, status: "skipped", error: "not_subscribed_or_revoked" });
+        if (auth.status === "lost") {
+          // Claim inzwischen abgelaufen/entzogen: nicht senden, konservativ unknown.
+          batchUnknown += 1;
+          await persistOutcome({ invitation_id: claimed.invitation_id, status: "unknown", error: "claim_expired_or_lost" });
           continue;
         }
+        if (auth.status === "transient") {
+          // DB-Prüfung fehlgeschlagen: klar von echter Abmeldung getrennt, kein Versand.
+          batchUnknown += 1;
+          await persistOutcome({ invitation_id: claimed.invitation_id, status: "unknown", error: "eligibility_check_failed" });
+          continue;
+        }
+        if (auth.status === "ineligible") {
+          batchSkipped += 1;
+          await persistOutcome({ invitation_id: claimed.invitation_id, status: "skipped", error: auth.reason });
+          continue;
+        }
+        // Frische Adresse/Name verwenden, niemals den beim Claim gecachten Stand.
+        const recipient = {
+          invitation_id: claimed.invitation_id,
+          email: auth.email,
+          name: auth.name,
+          unsubscribeUrl: `${appOrigin}/abmelden#id=${claimed.invitation_id}&token=${await unsubscribeToken(claimed.invitation_id)}`,
+        };
         let failure = null;
         try {
           const result = await sendNewsletterEmail(env, {
@@ -1099,7 +1104,7 @@ export async function handleApiRequest(request, env, options = {}) {
           });
           if (result.sent === 1 && !(result.failures || []).length) {
             batchSent += 1;
-            updates.push({ invitation_id: recipient.invitation_id, status: "sent" });
+            await persistOutcome({ invitation_id: claimed.invitation_id, status: "sent" });
             continue;
           }
           failure = (result.failures || [])[0] || { error: "Versand nicht bestätigt", definitive: false };
@@ -1111,15 +1116,14 @@ export async function handleApiRequest(request, env, options = {}) {
         const errorText = String(failure.error || "Versand fehlgeschlagen");
         if (failure.definitive === true) {
           batchFailed += 1;
-          updates.push({ invitation_id: recipient.invitation_id, status: "failed", error: errorText });
+          await persistOutcome({ invitation_id: claimed.invitation_id, status: "failed", error: errorText });
           failures.push({ to: recipient.email, error: errorText, status: "failed" });
         } else {
           batchUnknown += 1;
-          updates.push({ invitation_id: recipient.invitation_id, status: "unknown", error: errorText });
+          await persistOutcome({ invitation_id: claimed.invitation_id, status: "unknown", error: errorText });
           failures.push({ to: recipient.email, error: errorText, status: "unknown" });
         }
       }
-      await markNewsletterRecipients(db, campaignId, claimId, updates, nowMs);
 
       const state = await getNewsletterCampaignState(db, campaignId);
       if (state.done && !state.completedAt) {
