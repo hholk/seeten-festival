@@ -56,17 +56,11 @@ function applyContent({ content, photoAlbum } = {}) {
 }
 
 async function loadPageData() {
-  const [eventResult, contentResult] = await Promise.allSettled([
-    fetchJson("/api/event"),
-    fetchJson("/api/content"),
-  ]);
-  // Apply event data first so custom WYSIWYG content can override shared fields
-  // (#hero-claim, #event-note, ...) regardless of which response arrived first.
-  if (eventResult.status === "fulfilled") {
-    applyEvent(eventResult.value?.event);
-  }
-  if (contentResult.status === "fulfilled") {
-    applyContent(contentResult.value);
+  // Eine gebündelte öffentliche Anfrage; der Browser revalidiert per ETag/If-None-Match.
+  const [result] = await Promise.allSettled([fetchJson("/api/public")]);
+  if (result.status === "fulfilled") {
+    applyEvent(result.value?.event);
+    applyContent(result.value);
   }
 }
 

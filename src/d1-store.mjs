@@ -1,4 +1,48 @@
 import { normalizeEmail, sanitizeText } from "./web-security.mjs";
+import {
+  nowIso,
+  runStatements,
+  RateLimitUnavailableError,
+  rateLimitHit,
+  getPublicRevision,
+  MAINTENANCE_BUDGET,
+  MAINTENANCE_INTERVAL_MS,
+  runMaintenance,
+} from "./store-runtime.mjs";
+import {
+  NEWSLETTER_CLAIM_STALE_MS,
+  createNewsletterCampaign,
+  findNewsletterCampaign,
+  getNewsletterCampaignCounts,
+  getNewsletterCampaignState,
+  listNewsletterCampaigns,
+  claimNewsletterRecipients,
+  getNewsletterSendAuthorization,
+  markNewsletterRecipients,
+  createNewsletterRequest,
+  completeNewsletterRequest,
+} from "./store-newsletter-campaigns.mjs";
+
+export {
+  nowIso,
+  RateLimitUnavailableError,
+  rateLimitHit,
+  getPublicRevision,
+  MAINTENANCE_BUDGET,
+  MAINTENANCE_INTERVAL_MS,
+  runMaintenance,
+  NEWSLETTER_CLAIM_STALE_MS,
+  createNewsletterCampaign,
+  findNewsletterCampaign,
+  getNewsletterCampaignCounts,
+  getNewsletterCampaignState,
+  listNewsletterCampaigns,
+  claimNewsletterRecipients,
+  getNewsletterSendAuthorization,
+  markNewsletterRecipients,
+  createNewsletterRequest,
+  completeNewsletterRequest,
+};
 
 export const DEFAULT_EVENT = {
   name: "Seeten-Festival",
@@ -14,10 +58,6 @@ export const DEFAULT_EVENT = {
   privateInfo: "Wir feiern im linken Teil der Halle an der Remseder Straße 21 (links, wenn man davorsteht, auf der Karte nördlich).",
   contactEmail: "",
 };
-
-export function nowIso(nowMs = Date.now()) {
-  return new Date(nowMs).toISOString();
-}
 
 export async function getSetting(db, key, fallback = null) {
   const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first();
@@ -167,21 +207,28 @@ export async function createInvitation(
   const cleanName = sanitizeText(name, 80);
   const now = nowIso(nowMs);
   const id = crypto.randomUUID();
-  await db
-    .prepare(
-      `INSERT INTO invitations
-        (id, email, name, code_hash, code_hint, code_issued_at, expires_at, revoked_at, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-    )
-    .bind(id, normalized, cleanName, codeHash, codeHint, now, expiresAt, normalizeEmail(actorEmail), now, now)
-    .run();
-  await db
-    .prepare(
-      "INSERT INTO registrations (id, invitation_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(crypto.randomUUID(), id, cleanName, now, now)
-    .run();
-  return { id, email: normalized, name: cleanName };
+  // Ein Batch verhindert halbe Einladungen (Invitation ohne Registration) und
+  // macht parallele Doppelanfragen für dieselbe E-Mail konfliktfrei.
+  await runStatements(db, [
+    db
+      .prepare(
+        `INSERT INTO invitations
+          (id, email, name, code_hash, code_hint, code_issued_at, expires_at, revoked_at, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+         ON CONFLICT(email) DO NOTHING`,
+      )
+      .bind(id, normalized, cleanName, codeHash, codeHint, now, expiresAt, normalizeEmail(actorEmail), now, now),
+    db
+      .prepare(
+        `INSERT INTO registrations (id, invitation_id, display_name, created_at, updated_at)
+         SELECT ?, i.id, ?, ?, ? FROM invitations i WHERE i.email = ?
+         ON CONFLICT(invitation_id) DO NOTHING`,
+      )
+      .bind(crypto.randomUUID(), cleanName, now, now, normalized),
+  ]);
+  const row = await findInvitationByEmail(db, normalized);
+  if (!row) throw new Error("Invitation could not be created");
+  return { id: row.id, email: row.email, name: row.name, created: row.id === id };
 }
 
 export async function updateInvitationMeta(db, id, { name, expiresAt }, nowMs = Date.now()) {
@@ -219,14 +266,18 @@ export async function createLoginCode(db, { email, codeHash, expiresAt }, nowMs 
   const normalized = normalizeEmail(email);
   const now = nowIso(nowMs);
   const id = crypto.randomUUID();
-  // Clean up expired codes for this email
-  await db.prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)").bind(normalized, now).run();
-  // Only the most recently requested code stays active.
-  await db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized).run();
-  await db
-    .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
-    .bind(id, normalized, codeHash, expiresAt, now)
-    .run();
+  // Atomar in einer D1-Batch-Transaktion: alte Codes aufräumen, übrige
+  // entwerten und den neuen Code anlegen, damit parallele Anfragen niemals
+  // zwei gleichzeitig aktive Codes hinterlassen.
+  await runStatements(db, [
+    db
+      .prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)")
+      .bind(normalized, now),
+    db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized),
+    db
+      .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
+      .bind(id, normalized, codeHash, expiresAt, now),
+  ]);
   return id;
 }
 
@@ -339,24 +390,6 @@ export async function touchInvitationLogin(db, invitationId, nowMs = Date.now())
     .prepare("UPDATE invitations SET last_login_at = ?, updated_at = ? WHERE id = ?")
     .bind(now, now, invitationId)
     .run();
-}
-
-export async function rateLimitHit(db, bucket, limit, windowMs, nowMs = Date.now()) {
-  const row = await db.prepare("SELECT attempts, reset_at FROM rate_limits WHERE bucket = ?").bind(bucket).first();
-  if (!row || new Date(row.reset_at).getTime() <= nowMs) {
-    const resetAt = new Date(nowMs + windowMs).toISOString();
-    await db
-      .prepare(
-        "INSERT INTO rate_limits (bucket, attempts, reset_at) VALUES (?, 1, ?) ON CONFLICT(bucket) DO UPDATE SET attempts = 1, reset_at = excluded.reset_at",
-      )
-      .bind(bucket, resetAt)
-      .run();
-    return { allowed: true, remaining: limit - 1, retryAfter: 0 };
-  }
-  const attempts = Number(row.attempts) + 1;
-  await db.prepare("UPDATE rate_limits SET attempts = ? WHERE bucket = ?").bind(attempts, bucket).run();
-  const retryAfter = Math.max(1, Math.ceil((new Date(row.reset_at).getTime() - nowMs) / 1000));
-  return { allowed: attempts <= limit, remaining: Math.max(0, limit - attempts), retryAfter };
 }
 
 export async function logAudit(db, actor, action, target = null, nowMs = Date.now()) {
@@ -539,13 +572,78 @@ const TODO_LABEL_SET = new Set(TODO_LABELS);
 const TODO_MAX_LISTS = 20;
 const TODO_MAX_CHECKLIST = 100;
 
-async function runStatements(db, statements) {
-  if (!statements.length) return;
-  if (typeof db.batch === "function") {
-    await db.batch(statements);
-    return;
+// Snapshot-basiertes Ranking (CTE + ROW_NUMBER), damit sich die Zeilen
+// innerhalb eines UPDATE nicht gegenseitig während der Iteration beeinflussen.
+const NORMALIZE_TODOS_SQL = `WITH ranked AS (
+  SELECT id, position AS old_position, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+  FROM todos WHERE status = ?
+)
+UPDATE todos
+SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id),
+    revision = revision + 1
+WHERE status = ?
+  AND id IN (SELECT id FROM ranked)
+  AND position != (SELECT new_position FROM ranked WHERE ranked.id = todos.id)`;
+
+function normalizeTodosStatement(db, listId, gate = null) {
+  if (gate) {
+    return db
+      .prepare(
+        `WITH ranked AS (
+           SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+           FROM todos WHERE status = ?
+         )
+         UPDATE todos
+         SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id),
+             revision = revision + 1
+         WHERE status = ?
+           AND id IN (SELECT id FROM ranked)
+           AND position != (SELECT new_position FROM ranked WHERE ranked.id = todos.id)
+           AND EXISTS (SELECT 1 FROM todos g WHERE g.id = ? AND g.mutation_token = ?)`,
+      )
+      .bind(listId, listId, gate.id, gate.token);
   }
-  for (const statement of statements) await statement.run();
+  return db.prepare(NORMALIZE_TODOS_SQL).bind(listId, listId);
+}
+
+const NORMALIZE_LISTS_SQL = `WITH ranked AS (
+  SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+  FROM todo_lists
+)
+UPDATE todo_lists
+SET position = (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id),
+    revision = revision + 1
+WHERE id IN (SELECT id FROM ranked)
+  AND position != (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)`;
+
+const NORMALIZE_ALL_TODOS_SQL = `WITH ranked AS (
+  SELECT id, status, ROW_NUMBER() OVER (PARTITION BY status ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+  FROM todos
+)
+UPDATE todos
+SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id),
+    revision = revision + 1
+WHERE id IN (SELECT id FROM ranked)
+  AND position != (SELECT new_position FROM ranked WHERE ranked.id = todos.id)`;
+
+function normalizeListsStatement(db, gate = null) {
+  if (gate) {
+    return db
+      .prepare(
+        `WITH ranked AS (
+           SELECT id, ROW_NUMBER() OVER (ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+           FROM todo_lists
+         )
+         UPDATE todo_lists
+         SET position = (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id),
+             revision = revision + 1
+         WHERE id IN (SELECT id FROM ranked)
+           AND position != (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)
+           AND EXISTS (SELECT 1 FROM todo_lists g WHERE g.id = ? AND g.mutation_token = ?)`,
+      )
+      .bind(gate.id, gate.token);
+  }
+  return db.prepare(NORMALIZE_LISTS_SQL);
 }
 
 function parseLabels(raw) {
@@ -631,38 +729,46 @@ function todoRowToJson(row, checklist = []) {
     created_by: row.created_by,
     created_at: row.created_at,
     updated_at: row.updated_at,
+    revision: Number(row.revision || 1),
   };
 }
 
 async function checklistByTodo(db, todoIds) {
   const map = new Map();
   if (!todoIds.length) return map;
-  const placeholders = todoIds.map(() => "?").join(",");
-  const { results } = await db
-    .prepare(
-      `SELECT id, todo_id, text, done, position FROM todo_checklist_items
-       WHERE todo_id IN (${placeholders}) ORDER BY position ASC, created_at ASC, id ASC`,
-    )
-    .bind(...todoIds)
-    .all();
-  for (const row of results || []) {
-    if (!map.has(row.todo_id)) map.set(row.todo_id, []);
-    map.get(row.todo_id).push(row);
+  // D1 erlaubt max. 100 gebundene Parameter pro Query: in Blöcken von 80 lesen
+  // (weiterhin konstant 2 Queries für typische Boards, kein N+1).
+  for (let offset = 0; offset < todoIds.length; offset += 80) {
+    const chunk = todoIds.slice(offset, offset + 80);
+    const placeholders = chunk.map(() => "?").join(",");
+    const { results } = await db
+      .prepare(
+        `SELECT id, todo_id, text, done, position FROM todo_checklist_items
+         WHERE todo_id IN (${placeholders}) ORDER BY position ASC, created_at ASC, id ASC`,
+      )
+      .bind(...chunk)
+      .all();
+    for (const row of results || []) {
+      if (!map.has(row.todo_id)) map.set(row.todo_id, []);
+      map.get(row.todo_id).push(row);
+    }
   }
   return map;
 }
 
 export async function listTodoLists(db) {
   const { results } = await db
-    .prepare("SELECT id, title, position, created_at, updated_at FROM todo_lists ORDER BY position ASC, created_at ASC, id ASC")
+    .prepare(
+      "SELECT id, title, position, revision, created_at, updated_at FROM todo_lists ORDER BY position ASC, created_at ASC, id ASC",
+    )
     .all();
-  return (results || []).map((row) => ({ ...row, position: Number(row.position || 0) }));
+  return (results || []).map((row) => ({ ...row, position: Number(row.position || 0), revision: Number(row.revision || 1) }));
 }
 
 export async function listTodos(db) {
   const { results } = await db
     .prepare(
-      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at
+      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, revision, created_by, created_at, updated_at
        FROM todos ORDER BY position ASC, created_at ASC, id ASC`,
     )
     .all();
@@ -674,7 +780,7 @@ export async function listTodos(db) {
 export async function findTodoById(db, id) {
   const row = await db
     .prepare(
-      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at
+      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, revision, created_by, created_at, updated_at
        FROM todos WHERE id = ?`,
     )
     .bind(id)
@@ -752,14 +858,15 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
     normalized.todo.position === null
       ? ordered.length
       : Math.min(normalized.todo.position, ordered.length);
-  ordered.splice(insertAt, 0, id);
+  const finalOrder = [...ordered.slice(0, insertAt), id, ...ordered.slice(insertAt)];
 
-  // Insert first, then renumber every sibling including the new card.
+  // Atomarer Batch: Karte einfügen, Reihenfolge set-basiert über json_each
+  // schreiben, Checkliste anlegen und Positionen deterministisch normalisieren.
   const statements = [
     db
       .prepare(
-        `INSERT INTO todos (id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO todos (id, title, assignee, due_date, status, details, priority, labels, position, revision, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -775,10 +882,20 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
         now,
         now,
       ),
+    db
+      .prepare(
+        `UPDATE todos
+         SET position = (
+           SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
+         ), revision = revision + 1
+         WHERE status = ? AND id IN (SELECT value FROM json_each(?))
+           AND position != (
+             SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
+           )`,
+      )
+      .bind(JSON.stringify(finalOrder), listId, JSON.stringify(finalOrder), JSON.stringify(finalOrder)),
+    normalizeTodosStatement(db, listId),
   ];
-  ordered.forEach((todoId, index) => {
-    statements.push(db.prepare("UPDATE todos SET position = ? WHERE id = ?").bind(index, todoId));
-  });
   checklist.items.forEach((item, index) => {
     statements.push(
       db
@@ -789,7 +906,14 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
         .bind(item.id, id, item.text, item.done, index, now, now),
     );
   });
-  await runStatements(db, statements);
+  try {
+    await runStatements(db, statements);
+  } catch (error) {
+    if (String(error?.message || "").includes("todo_list_missing")) {
+      return { ok: false, error: "Liste nicht gefunden." };
+    }
+    throw error;
+  }
   return { ok: true, todo: await findTodoById(db, id) };
 }
 
@@ -799,7 +923,7 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
   }
   const currentRow = await db
     .prepare(
-      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, created_by, created_at, updated_at
+      `SELECT id, title, assignee, due_date, status, details, priority, labels, position, revision, created_by, created_at, updated_at
        FROM todos WHERE id = ?`,
     )
     .bind(id)
@@ -815,7 +939,6 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
 
   const now = nowIso(nowMs);
   const sourceList = currentRow.status;
-  const statements = [];
   const movedList = sourceList !== targetList;
   const explicitlyPositioned = normalized.todo.position !== null;
   const explicitDue = patch.due_date !== undefined || patch.dueDate !== undefined;
@@ -834,36 +957,37 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
     labels: explicitLabels ? JSON.stringify(normalized.todo.labels) : currentRow.labels,
   };
 
-  // Reorder target list (and source list when the card moves).
+  const expectedRevision = patch.expectedRevision ?? patch.revision ?? Number(currentRow.revision || 1);
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+    return { ok: false, error: "Ungültige Revision." };
+  }
+
   let finalPosition = Number(currentRow.position || 0);
-  const listsToRenumber = new Map();
+  const targetOrder = [];
   if (movedList || explicitlyPositioned) {
     const targetRows = await db
       .prepare("SELECT id FROM todos WHERE status = ? AND id != ? ORDER BY position ASC, created_at ASC, id ASC")
       .bind(targetList, id)
       .all();
     const targetIds = (targetRows.results || []).map((row) => row.id);
-    const insertAt = explicitlyPositioned
+    finalPosition = explicitlyPositioned
       ? Math.min(normalized.todo.position, targetIds.length)
       : targetIds.length;
-    targetIds.splice(insertAt, 0, id);
-    finalPosition = insertAt;
-    listsToRenumber.set(targetList, targetIds);
-    if (movedList) {
-      const sourceRows = await db
-        .prepare("SELECT id FROM todos WHERE status = ? AND id != ? ORDER BY position ASC, created_at ASC, id ASC")
-        .bind(sourceList, id)
-        .all();
-      listsToRenumber.set(sourceList, (sourceRows.results || []).map((row) => row.id));
-    }
+    targetOrder.push(...targetIds.slice(0, finalPosition), id, ...targetIds.slice(finalPosition));
   }
 
-  statements.push(
+  const token = crypto.randomUUID();
+  const gateSql = "EXISTS (SELECT 1 FROM todos g WHERE g.id = ? AND g.mutation_token = ?)";
+  const gate = () => [id, token];
+  const statements = [
+    // Atomarer CAS mit eindeutigem Gate-Token. Alle Folgeoperationen sind an
+    // dieses Token gebunden: ein CAS-Loser (oder Fehler) ändert nichts anderes.
     db
       .prepare(
         `UPDATE todos
-         SET title = ?, assignee = ?, due_date = ?, status = ?, details = ?, priority = ?, labels = ?, position = ?, updated_at = ?
-         WHERE id = ?`,
+         SET title = ?, assignee = ?, due_date = ?, status = ?, details = ?, priority = ?, labels = ?, position = ?,
+             revision = revision + 1, mutation_token = ?, updated_at = ?
+         WHERE id = ? AND revision = ?`,
       )
       .bind(
         next.title,
@@ -874,64 +998,100 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
         next.priority,
         next.labels,
         finalPosition,
+        token,
         now,
         id,
+        expectedRevision,
       ),
-  );
-  for (const [listId, ids] of listsToRenumber.entries()) {
-    ids.forEach((todoId, index) => {
-      if (todoId === id) return;
-      statements.push(db.prepare("UPDATE todos SET position = ? WHERE id = ? AND status = ?").bind(index, todoId, listId));
-    });
+  ];
+  if (movedList || explicitlyPositioned) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE todos
+           SET position = (
+             SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
+           ), revision = revision + 1
+           WHERE status = ? AND id IN (SELECT value FROM json_each(?))
+             AND ${gateSql}
+             AND position != (
+               SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todos.id
+             )`,
+        )
+        .bind(JSON.stringify(targetOrder), targetList, JSON.stringify(targetOrder), ...gate(), JSON.stringify(targetOrder)),
+      normalizeTodosStatement(db, targetList, { id, token }),
+    );
+    if (movedList) statements.push(normalizeTodosStatement(db, sourceList, { id, token }));
   }
   if (checklist.changed) {
     const existingIds = new Set((currentChecklists.get(id) || []).map((item) => item.id));
     const keptIds = new Set(checklist.items.map((item) => item.id));
     for (const oldId of existingIds) {
       if (!keptIds.has(oldId)) {
-        statements.push(db.prepare("DELETE FROM todo_checklist_items WHERE id = ? AND todo_id = ?").bind(oldId, id));
+        statements.push(
+          db
+            .prepare(`DELETE FROM todo_checklist_items WHERE id = ? AND todo_id = ? AND ${gateSql}`)
+            .bind(oldId, id, ...gate()),
+        );
       }
     }
     checklist.items.forEach((item, index) => {
       if (existingIds.has(item.id)) {
         statements.push(
           db
-            .prepare("UPDATE todo_checklist_items SET text = ?, done = ?, position = ?, updated_at = ? WHERE id = ? AND todo_id = ?")
-            .bind(item.text, item.done, index, now, item.id, id),
+            .prepare(
+              `UPDATE todo_checklist_items SET text = ?, done = ?, position = ?, updated_at = ?
+               WHERE id = ? AND todo_id = ? AND ${gateSql}`,
+            )
+            .bind(item.text, item.done, index, now, item.id, id, ...gate()),
         );
       } else {
         statements.push(
           db
             .prepare(
               `INSERT INTO todo_checklist_items (id, todo_id, text, done, position, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`,
+               SELECT ?, ?, ?, ?, ?, ?, ? WHERE ${gateSql}`,
             )
-            .bind(item.id, id, item.text, item.done, index, now, now),
+            .bind(item.id, id, item.text, item.done, index, now, now, ...gate()),
         );
       }
     });
   }
-  await runStatements(db, statements);
-  return { ok: true, todo: await findTodoById(db, id) };
+  statements.push(db.prepare("UPDATE todos SET mutation_token = NULL WHERE id = ? AND mutation_token = ?").bind(id, token));
+  let results;
+  try {
+    results = await runStatements(db, statements);
+  } catch (error) {
+    if (String(error?.message || "").includes("todo_list_missing")) {
+      return { ok: false, error: "Liste nicht gefunden." };
+    }
+    throw error;
+  }
+  if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
+    const current = await findTodoById(db, id);
+    if (!current) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
+    return {
+      ok: false,
+      conflict: true,
+      todo: current,
+      error: "Todo wurde zwischenzeitlich geändert. Bitte neu laden.",
+    };
+  }
+  const fresh = await findTodoById(db, id);
+  if (!fresh) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
+  return { ok: true, todo: fresh };
 }
 
 export async function deleteTodo(db, id) {
   const existing = await db.prepare("SELECT id, status FROM todos WHERE id = ?").bind(id).first();
   if (!existing) return { ok: true, deleted: false };
-  const statements = [
+  const results = await runStatements(db, [
     db.prepare("DELETE FROM todo_checklist_items WHERE todo_id = ?").bind(id),
     db.prepare("DELETE FROM todos WHERE id = ?").bind(id),
-  ];
-  await runStatements(db, statements);
-  const remaining = await db
-    .prepare("SELECT id FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
-    .bind(existing.status)
-    .all();
-  const renumber = (remaining.results || []).map((row, index) =>
-    db.prepare("UPDATE todos SET position = ? WHERE id = ?").bind(index, row.id),
-  );
-  await runStatements(db, renumber);
-  return { ok: true, deleted: true };
+    normalizeTodosStatement(db, existing.status),
+  ]);
+  const deleted = Number(results?.[1]?.meta?.changes ?? 1) === 1;
+  return { ok: true, deleted };
 }
 
 // ---------------------------------------------------------------------------
@@ -956,17 +1116,26 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
     }
     position = Math.min(parsed, existing.length);
   }
-  const statements = [
-    db
-      .prepare("INSERT INTO todo_lists (id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
-      .bind(id, title, position, now, now),
-  ];
   const order = existing.map((list) => list.id);
   order.splice(position, 0, id);
-  order.forEach((listId, index) => {
-    statements.push(db.prepare("UPDATE todo_lists SET position = ?, updated_at = ? WHERE id = ?").bind(index, now, listId));
-  });
-  await runStatements(db, statements);
+  await runStatements(db, [
+    db
+      .prepare("INSERT INTO todo_lists (id, title, position, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)")
+      .bind(id, title, position, now, now),
+    db
+      .prepare(
+        `UPDATE todo_lists
+         SET position = (
+           SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
+         ), revision = revision + 1
+         WHERE id IN (SELECT value FROM json_each(?))
+           AND position != (
+             SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
+           )`,
+      )
+      .bind(JSON.stringify(order), JSON.stringify(order), JSON.stringify(order)),
+    normalizeListsStatement(db),
+  ]);
   return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
 }
 
@@ -983,58 +1152,113 @@ export async function updateTodoList(db, id, patch, nowMs = Date.now()) {
     if (!title) return { ok: false, error: "Listenname fehlt." };
   }
   let position = current.position;
+  let reorder = false;
   if (patch.position !== undefined) {
     const parsed = Number(patch.position);
     if (!Number.isInteger(parsed) || parsed < 0 || parsed >= lists.length) {
       return { ok: false, error: "Ungültige Listenposition." };
     }
     position = parsed;
+    reorder = position !== current.position;
+  }
+  const expectedRevision = patch.expectedRevision ?? patch.revision ?? current.revision;
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+    return { ok: false, error: "Ungültige Revision." };
   }
   const now = nowIso(nowMs);
-  const order = lists.map((list) => list.id).filter((listId) => listId !== id);
-  order.splice(position, 0, id);
-  const statements = order.map((listId, index) =>
-    db.prepare("UPDATE todo_lists SET title = ?, position = ?, updated_at = ? WHERE id = ?").bind(
-      listId === id ? title : lists.find((list) => list.id === listId).title,
-      index,
-      now,
-      listId,
-    ),
-  );
-  await runStatements(db, statements);
+  const token = crypto.randomUUID();
+  const statements = [
+    db
+      .prepare(
+        `UPDATE todo_lists
+         SET title = ?, position = ?, revision = revision + 1, mutation_token = ?, updated_at = ?
+         WHERE id = ? AND revision = ?`,
+      )
+      .bind(title, position, token, now, id, expectedRevision),
+  ];
+  if (reorder) {
+    const order = lists.map((list) => list.id).filter((listId) => listId !== id);
+    order.splice(position, 0, id);
+    statements.push(
+      db
+        .prepare(
+          `UPDATE todo_lists
+           SET position = (
+             SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
+           ), revision = revision + 1
+           WHERE id IN (SELECT value FROM json_each(?))
+             AND EXISTS (SELECT 1 FROM todo_lists g WHERE g.id = ? AND g.mutation_token = ?)
+             AND position != (
+               SELECT CAST(json_each.key AS INTEGER) FROM json_each(?) WHERE json_each.value = todo_lists.id
+             )`,
+        )
+        .bind(JSON.stringify(order), JSON.stringify(order), id, token, JSON.stringify(order)),
+      normalizeListsStatement(db, { id, token }),
+    );
+  }
+  statements.push(db.prepare("UPDATE todo_lists SET mutation_token = NULL WHERE id = ? AND mutation_token = ?").bind(id, token));
+  const results = await runStatements(db, statements);
+  if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
+    const current = (await listTodoLists(db)).find((list) => list.id === id) || null;
+    if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+    return {
+      ok: false,
+      conflict: true,
+      list: current,
+      error: "Liste wurde zwischenzeitlich geändert. Bitte neu laden.",
+    };
+  }
   return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
 }
 
 export async function deleteTodoList(db, id, nowMs = Date.now()) {
   const lists = await listTodoLists(db);
-  if (!lists.some((list) => list.id === id)) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  const current = lists.find((list) => list.id === id);
+  if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
   if (lists.length <= 1) return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
-  const target = lists.find((list) => list.id !== id);
-  const movedRows = await db
-    .prepare("SELECT id FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
-    .bind(id)
-    .all();
-  const movedIds = (movedRows.results || []).map((row) => row.id);
-  const targetRows = await db
-    .prepare("SELECT id FROM todos WHERE status = ? ORDER BY position ASC, created_at ASC, id ASC")
-    .bind(target.id)
-    .all();
-  const targetIds = (targetRows.results || []).map((row) => row.id).concat(movedIds);
   const now = nowIso(nowMs);
-  const statements = movedIds.map((todoId) =>
-    db.prepare("UPDATE todos SET status = ?, updated_at = ? WHERE id = ?").bind(target.id, now, todoId),
-  );
-  targetIds.forEach((todoId, index) => {
-    statements.push(db.prepare("UPDATE todos SET position = ? WHERE id = ?").bind(index, todoId));
-  });
-  statements.push(db.prepare("DELETE FROM todo_lists WHERE id = ?").bind(id));
-  lists
-    .filter((list) => list.id !== id)
-    .forEach((list, index) => {
-      statements.push(db.prepare("UPDATE todo_lists SET position = ?, updated_at = ? WHERE id = ?").bind(index, now, list.id));
-    });
-  await runStatements(db, statements);
-  return { ok: true, movedCards: movedIds.length, targetListId: target.id };
+  // Ziel wird innerhalb des Batches live gewählt; Trigger erzwingen zusätzlich,
+  // dass weder Karten in gelöschten Listen noch eine leere Listenmenge entstehen.
+  const targetSubquery = "(SELECT id FROM todo_lists WHERE id != ? ORDER BY position ASC, created_at ASC, id ASC LIMIT 1)";
+  let results;
+  try {
+    results = await runStatements(db, [
+      db
+        .prepare(
+          `UPDATE todos
+           SET position = position + (SELECT COUNT(*) FROM todos WHERE status = ${targetSubquery})
+           WHERE status = ? AND EXISTS (SELECT 1 FROM todo_lists WHERE id != ?)`,
+        )
+        .bind(id, id, id),
+      db
+        .prepare(
+          `UPDATE todos
+           SET status = ${targetSubquery}, revision = revision + 1, updated_at = ?
+           WHERE status = ? AND EXISTS (SELECT 1 FROM todo_lists WHERE id != ?)`,
+        )
+        .bind(id, now, id, id),
+      db.prepare(NORMALIZE_ALL_TODOS_SQL),
+      db.prepare("DELETE FROM todo_lists WHERE id = ? AND (SELECT COUNT(*) FROM todo_lists) > 1").bind(id),
+      db.prepare(NORMALIZE_LISTS_SQL),
+    ]);
+  } catch (error) {
+    const message = String(error?.message || "");
+    if (message.includes("last_todo_list")) {
+      return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
+    }
+    if (message.includes("todo_list_missing")) {
+      return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+    }
+    throw error;
+  }
+  const movedCards = Number(results?.[1]?.meta?.changes ?? 0);
+  if (Number(results?.[3]?.meta?.changes ?? 0) !== 1) {
+    const stillExists = (await listTodoLists(db)).some((list) => list.id === id);
+    if (stillExists) return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
+    return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  }
+  const remaining = await listTodoLists(db);
+  return { ok: true, movedCards, targetListId: remaining[0]?.id ?? null };
 }
 
 export async function getStats(db) {

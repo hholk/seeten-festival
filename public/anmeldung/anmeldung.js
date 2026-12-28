@@ -1,4 +1,7 @@
+import { createApiClient } from "../api-client.js";
+
 const $ = (selector, root = document) => root.querySelector(selector);
+const api = createApiClient();
 
 const loadingView = $("#loading-view");
 const loginView = $("#login-view");
@@ -28,30 +31,6 @@ function show(view) {
 function setText(selector, value, fallback = "Noch offen") {
   const element = $(selector);
   if (element) element.textContent = value || fallback;
-}
-
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    credentials: "same-origin",
-    headers: {
-      accept: "application/json",
-      ...(options.body ? { "content-type": "application/json" } : {}),
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
-  let payload = {};
-  try {
-    payload = await response.json();
-  } catch {
-    // Keep the HTTP error.
-  }
-  if (!response.ok) {
-    const error = new Error(payload.error || `Anfrage fehlgeschlagen (${response.status}).`);
-    error.status = response.status;
-    throw error;
-  }
-  return payload;
 }
 
 function renderMember(data) {
@@ -224,8 +203,11 @@ toggleCodeForm?.addEventListener("click", () => {
   loginForm.elements.code.focus();
 });
 
+let requestCodePending = false;
+
 requestCodeForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (requestCodePending) return;
   requestCodeMessage.hidden = true;
   const email = requestCodeForm.elements.email.value.trim();
   if (!email) {
@@ -234,6 +216,7 @@ requestCodeForm.addEventListener("submit", async (event) => {
     requestCodeMessage.hidden = false;
     return;
   }
+  requestCodePending = true;
   requestCodeSubmit.disabled = true;
   requestCodeSubmit.textContent = "Wird gesendet …";
   try {
@@ -254,13 +237,17 @@ requestCodeForm.addEventListener("submit", async (event) => {
     loginForm.elements.email.value = email;
     loginForm.hidden = false;
   } finally {
+    requestCodePending = false;
     requestCodeSubmit.disabled = false;
     requestCodeSubmit.textContent = "Code senden";
   }
 });
 
+let loginPending = false;
+
 loginForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (loginPending) return;
   loginError.hidden = true;
   const email = loginForm.elements.email.value.trim();
   const code = loginForm.elements.code.value.trim();
@@ -269,6 +256,7 @@ loginForm.addEventListener("submit", async (event) => {
     loginError.hidden = false;
     return;
   }
+  loginPending = true;
   loginSubmit.disabled = true;
   loginSubmit.textContent = "Wird geprüft …";
   try {
@@ -282,16 +270,23 @@ loginForm.addEventListener("submit", async (event) => {
     renderMember(data);
   } catch (error) {
     requestCodeForm.hidden = false;
-    loginError.textContent = error.message;
+    loginError.textContent =
+      error.status === 0
+        ? `${error.message} Falls der Code bereits verbraucht wurde, fordere einen neuen Code an.`
+        : error.message;
     loginError.hidden = false;
   } finally {
+    loginPending = false;
     loginSubmit.disabled = false;
     loginSubmit.textContent = "Anmelden";
   }
 });
 
+let registrationPending = false;
+
 registrationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (registrationPending) return;
   registrationMessage.hidden = true;
   const payload = {
     displayName: registrationForm.elements.displayName.value.trim(),
@@ -308,6 +303,7 @@ registrationForm.addEventListener("submit", async (event) => {
     privacyAccepted: registrationForm.elements.privacyAccepted.checked,
   };
   const button = $("#registration-submit");
+  registrationPending = true;
   button.disabled = true;
   button.textContent = "Speichert …";
   try {
@@ -333,15 +329,23 @@ registrationForm.addEventListener("submit", async (event) => {
       registrationMessage.hidden = false;
     }
   } finally {
+    registrationPending = false;
     button.disabled = false;
     button.textContent = "Speichern";
   }
 });
 
+let logoutPending = false;
+
 logoutButton.addEventListener("click", async () => {
+  if (logoutPending) return;
+  logoutPending = true;
   try {
     await api("/api/auth/logout", { method: "POST", body: "{}" });
+  } catch {
+    // Logout bleibt lokal wirksam, auch wenn das Netzwerk kurzzeitig gestört ist.
   } finally {
+    logoutPending = false;
     show("login");
   }
 });

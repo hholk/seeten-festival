@@ -95,7 +95,8 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
       await env.sendMail({ to, from, ...(code !== undefined ? { code } : {}), ...message });
       return { ok: true, provider };
     } catch (error) {
-      return { ok: false, provider, error: error?.message || "Custom mail send failed" };
+      // Nur explizit typisierte Ablehnung gilt als sicher "nicht gesendet".
+      return { ok: false, provider, error: error?.message || "Custom mail send failed", definitive: error?.definitive === true };
     }
   }
 
@@ -122,11 +123,12 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
       });
       if (!response.ok) {
         const detail = await response.text().catch(() => "");
-        return { ok: false, provider, error: `Resend HTTP ${response.status}: ${detail.slice(0, 160)}` };
+        const definitive = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+        return { ok: false, provider, error: `Resend HTTP ${response.status}: ${detail.slice(0, 160)}`, definitive };
       }
       return { ok: true, provider };
     } catch (error) {
-      return { ok: false, provider, error: error?.message || "Resend request failed" };
+      return { ok: false, provider, error: error?.message || "Resend request failed", definitive: false };
     }
   }
 
@@ -153,11 +155,12 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
       });
       if (!response.ok) {
         const detail = await response.text().catch(() => "");
-        return { ok: false, provider, error: `Brevo HTTP ${response.status}: ${detail.slice(0, 160)}` };
+        const definitive = response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429;
+        return { ok: false, provider, error: `Brevo HTTP ${response.status}: ${detail.slice(0, 160)}`, definitive };
       }
       return { ok: true, provider };
     } catch (error) {
-      return { ok: false, provider, error: error?.message || "Brevo request failed" };
+      return { ok: false, provider, error: error?.message || "Brevo request failed", definitive: false };
     }
   }
 
@@ -172,11 +175,11 @@ async function sendMailMessage(env, provider, { to, from, code = undefined, mess
       });
       return { ok: true, provider };
     } catch (error) {
-      return { ok: false, provider, error: error?.message || "Cloudflare Email Send failed" };
+      return { ok: false, provider, error: error?.message || "Cloudflare Email Send failed", definitive: false };
     }
   }
 
-  return { ok: false, provider: "none", error: "Kein E-Mail-Anbieter konfiguriert." };
+  return { ok: false, provider: "none", error: "Kein E-Mail-Anbieter konfiguriert.", definitive: true };
 }
 
 // CSP-safe body markup (no inline styles, no style attributes): used both for the
@@ -303,7 +306,7 @@ export async function sendNewsletterEmail(
     );
     for (const result of results) {
       if (result.ok) sent += 1;
-      else failures.push({ to: result.to, error: String(result.error || "Versand fehlgeschlagen").slice(0, 240) });
+      else failures.push({ to: result.to, error: String(result.error || "Versand fehlgeschlagen").slice(0, 240), definitive: result.definitive === true });
     }
   }
   return {
@@ -340,12 +343,12 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
       signal: AbortSignal.timeout(MAIL_FETCH_TIMEOUT_MS),
     });
     if (!sessionRes.ok) {
-      return { ok: false, provider: "stalwart", error: `Stalwart session HTTP ${sessionRes.status}` };
+      return { ok: false, provider: "stalwart", error: `Stalwart session HTTP ${sessionRes.status}`, definitive: true };
     }
     const session = await sessionRes.json();
     const accountId = session?.primaryAccounts?.["urn:ietf:params:jmap:submission"] || session?.primaryAccounts?.["urn:ietf:params:jmap:mail"];
     if (!accountId) {
-      return { ok: false, provider: "stalwart", error: "Stalwart JMAP accountId missing" };
+      return { ok: false, provider: "stalwart", error: "Stalwart JMAP accountId missing", definitive: true };
     }
 
     // 2. Fetch Drafts mailbox + Identity
@@ -362,7 +365,7 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
       }),
     });
     if (!metaRes.ok) {
-      return { ok: false, provider: "stalwart", error: `Stalwart meta HTTP ${metaRes.status}` };
+      return { ok: false, provider: "stalwart", error: `Stalwart meta HTTP ${metaRes.status}`, definitive: true };
     }
     const metaData = await metaRes.json();
     const mailboxes = metaData?.methodResponses?.find((r) => r[0] === "Mailbox/get")?.[1]?.list || [];
@@ -371,7 +374,7 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
     const fromParsed = parseMailbox(from);
     const identity = identities.find((i) => i.email?.toLowerCase() === fromParsed.email.toLowerCase()) || identities[0];
     if (!draftBox || !identity) {
-      return { ok: false, provider: "stalwart", error: "Stalwart mailbox or identity missing" };
+      return { ok: false, provider: "stalwart", error: "Stalwart mailbox or identity missing", definitive: true };
     }
 
     // 3. Create email and submit in a single batched JMAP call, auto-destroying draft on success
@@ -424,16 +427,17 @@ async function sendViaStalwartJmap(env, { to, from, subject, text, html }) {
       }),
     });
     if (!submitRes.ok) {
-      return { ok: false, provider: "stalwart", error: `Stalwart submit HTTP ${submitRes.status}` };
+      const definitive = submitRes.status >= 400 && submitRes.status < 500 && submitRes.status !== 408 && submitRes.status !== 429;
+      return { ok: false, provider: "stalwart", error: `Stalwart submit HTTP ${submitRes.status}`, definitive };
     }
     const submitData = await submitRes.json();
     const subResp = submitData?.methodResponses?.find((r) => r[0] === "EmailSubmission/set")?.[1];
     if (!subResp?.created?.sub1) {
       const errDetail = JSON.stringify(subResp?.notCreated || submitData?.methodResponses || {}).slice(0, 180);
-      return { ok: false, provider: "stalwart", error: `Stalwart submission rejected: ${errDetail}` };
+      return { ok: false, provider: "stalwart", error: `Stalwart submission rejected: ${errDetail}`, definitive: false };
     }
     return { ok: true, provider: "stalwart" };
   } catch (error) {
-    return { ok: false, provider: "stalwart", error: error?.message || "Stalwart JMAP error" };
+    return { ok: false, provider: "stalwart", error: error?.message || "Stalwart JMAP error", definitive: false };
   }
 }

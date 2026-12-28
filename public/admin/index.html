@@ -67,7 +67,7 @@
     </aside>
 
     <main id="admin-main" class="dash-main">
-      <div id="admin-loading" class="panel"><p>Adminbereich wird geladen …</p></div>
+      <div id="admin-loading" class="panel" role="status" aria-live="polite"><p>Adminbereich wird geladen …</p></div>
       <div id="admin-error" class="alert alert-error" role="alert" hidden></div>
       <div id="admin-denied" class="panel" hidden>
         
@@ -393,8 +393,9 @@
               </div>
             </div>
             <p class="alert" id="todo-message" role="status" hidden></p>
+            <p class="hint" id="todo-keyboard-hint">Tastatur: Karte fokussieren, Pfeiltasten verschieben innerhalb/zwischen Listen, Enter öffnet die Details.</p>
             <div class="todo-board-wrap" id="todo-board-wrap">
-              <div class="todo-board" id="todo-board" aria-label="Todo-Listen"></div>
+              <div class="todo-board" id="todo-board" aria-label="Todo-Listen" aria-describedby="todo-keyboard-hint"></div>
             </div>
           </section>
         </section>
@@ -433,6 +434,10 @@
               </div>
             </form>
             <div class="newsletter-preview" id="newsletter-preview" hidden></div>
+            <div id="newsletter-campaigns-wrap" hidden>
+              <h3>Unterbrochene Kampagnen</h3>
+              <ul id="newsletter-campaigns" class="newsletter-campaign-list"></ul>
+            </div>
           </div>
           <div class="panel">
             <h2>Abonnenten</h2>
