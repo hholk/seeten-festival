@@ -80,14 +80,16 @@
       </section>
 
       <div id="member-view" hidden>
-        <ol class="flow-progress" id="member-progress" aria-label="Fortschritt">
-          <li data-step="1">1 Zugang</li>
-          <li class="is-current" data-step="2" aria-current="step">2 Rückmeldung</li>
-          <li data-step="3">3 Fertig</li>
-        </ol>
-        <section class="panel panel-yellow" aria-label="Willkommen">
-          <div class="rich-copy" id="welcome-title">Willkommen beim Seeten-Festival!</div>
-          <p id="member-email" class="mono"></p>
+        <section class="member-strip" aria-label="Dein Zugang">
+          <ol class="flow-progress" id="member-progress" aria-label="Fortschritt">
+            <li data-step="1">1 Zugang</li>
+            <li class="is-current" data-step="2" aria-current="step">2 Rückmeldung</li>
+            <li data-step="3">3 Fertig</li>
+          </ol>
+          <div class="member-welcome">
+            <div class="rich-copy" id="welcome-title">Willkommen beim Seeten-Festival!</div>
+            <p id="member-email" class="mono"></p>
+          </div>
         </section>
 
         <section class="panel summary-panel" id="summary-panel" aria-labelledby="summary-title" hidden>
@@ -122,6 +124,7 @@
               </div>
             </fieldset>
             <div class="form-grid">
+              <h3 class="form-section-title field-wide">Wer kommt</h3>
               <label class="field field-wide">
                 <span>Dein Name</span>
                 <input name="displayName" type="text" autocomplete="name" maxlength="80" placeholder="Vorname Nachname" />
@@ -147,7 +150,9 @@
                 </div>
                 <p class="hint" id="party-total" aria-live="polite">Zusammen: 1 Person</p>
               </div>
-              <fieldset class="field-wide opt-group" id="camping-group" hidden>
+              <div class="field-wide section-stack" id="stay-section" hidden>
+              <h3 class="form-section-title">Aufenthalt &amp; Verpflegung</h3>
+              <fieldset class="opt-group" id="camping-group">
                 <legend>Wo schlaft ihr?</legend>
                 <div class="chip-options">
                   <label class="choice-chip"><input type="radio" name="camping" value="zelt" /><span>Zelt</span></label>
@@ -158,7 +163,7 @@
                   <label class="choice-chip"><input type="radio" name="camping" value="noch_offen" /><span>Noch offen</span></label>
                 </div>
               </fieldset>
-              <fieldset class="field-wide opt-group" id="food-group" hidden>
+              <fieldset class="opt-group" id="food-group">
                 <legend>Essen</legend>
                 <div class="chip-options">
                   <label class="choice-chip"><input type="radio" name="foodPreference" value="alles" /><span>Alles</span></label>
@@ -169,30 +174,40 @@
                 </div>
                 <p class="hint">Die Angabe gilt für eure ganze Anmeldung – keine personenscharfe Aufteilung.</p>
               </fieldset>
-              <label class="field field-wide opt-group" id="food-notes-group" hidden>
+              <label class="field opt-group" id="food-notes-group">
                 <span>Allergien / Essenswünsche <small>(optional)</small></span>
                 <input name="foodNotes" type="text" maxlength="300" placeholder="z. B. laktosefrei, keine Nüsse …" />
-                <small>Nur für die Küche – wird nicht veröffentlicht.</small>
+                <small>Nur für die Küche, nicht öffentlich.</small>
               </label>
-              <fieldset class="field-wide opt-group plan-group" id="travel-group" hidden>
-                <legend>Anreise &amp; Abreise</legend>
-                <p class="hint">Gilt für alle Personen dieser Anmeldung. Grob: Vormittag 6–12 Uhr, Nachmittag 12–18 Uhr, Abend/Nacht 18–6 Uhr am Folgetag. Der erste Festivaltag beginnt im Raster um 6 Uhr.</p>
+              </div>
+              <div class="field-wide section-stack" id="travel-section" hidden>
+              <h3 class="form-section-title">Reise planen</h3>
+              <fieldset class="opt-group plan-group" id="travel-group">
+                <legend class="sr-only">Anreise &amp; Abreise</legend>
+                <p class="hint">Gilt für alle Personen dieser Anmeldung. Grob: 6–12, 12–18, 18–6 Uhr (Folgetag); der erste Tag beginnt um 6 Uhr.</p>
                 <div class="plan-grid-2">
-                  <label class="field">
-                    <span>Anreise</span>
-                    <select name="arrivalPlan" id="arrival-plan"><option value="">Noch offen</option></select>
-                    <small class="plan-selected" id="arrival-summary" aria-live="polite"></small>
-                  </label>
-                  <label class="field">
-                    <span>Abreise</span>
-                    <select name="departurePlan" id="departure-plan"><option value="">Noch offen</option></select>
-                    <small class="plan-selected" id="departure-summary" aria-live="polite"></small>
-                  </label>
+                  <div class="plan-endpoint">
+                    <span class="plan-endpoint-label">Anreise</span>
+                    <div class="plan-selects">
+                      <select name="arrivalDay" id="arrival-day" aria-label="Anreisetag"><option value="">Tag: Noch offen</option></select>
+                      <select name="arrivalSlot" id="arrival-slot" aria-label="Anreise-Tageszeit"><option value="">Zeit: Noch offen</option></select>
+                    </div>
+                    <small class="plan-selected" id="arrival-summary" aria-live="polite" hidden></small>
+                  </div>
+                  <div class="plan-endpoint">
+                    <span class="plan-endpoint-label">Abreise</span>
+                    <div class="plan-selects">
+                      <select name="departureDay" id="departure-day" aria-label="Abreisetag"><option value="">Tag: Noch offen</option></select>
+                      <select name="departureSlot" id="departure-slot" aria-label="Abreise-Tageszeit"><option value="">Zeit: Noch offen</option></select>
+                    </div>
+                    <small class="plan-selected" id="departure-summary" aria-live="polite" hidden></small>
+                  </div>
                 </div>
-                <p class="hint">Die Abreise muss nach der Anreise liegen. Beides kann auch „Noch offen“ bleiben.</p>
+                <p class="hint">Abreise muss nach Anreise liegen. Beides kann „Noch offen“ bleiben.</p>
                 <p class="hint plan-legacy" id="arrival-legacy" hidden></p>
                 <p class="hint plan-legacy" id="departure-legacy" hidden></p>
               </fieldset>
+              </div>
               <details class="field-wide notes-details" id="notes-details">
                 <summary>Nachricht an uns <small>(optional)</small></summary>
                 <label class="field">
@@ -209,6 +224,13 @@
               <input name="privacyAccepted" type="checkbox" required />
               <span>Ich habe die <a href="/datenschutz" target="_blank" rel="noopener">Datenschutzhinweise</a> gelesen und möchte meine Angaben für die Festivalplanung speichern.</span>
             </label>
+            <div class="conflict-panel" id="conflict-panel" role="alert" hidden>
+              <p id="conflict-text">Diese Rückmeldung wurde zwischenzeitlich in einer anderen Sitzung geändert. Deine Eingaben sind noch hier – wähle bewusst, was gelten soll.</p>
+              <div class="form-actions">
+                <button type="button" class="btn btn-ink btn-small" id="conflict-keep">Meine Änderungen behalten</button>
+                <button type="button" class="btn btn-outline btn-small" id="conflict-server">Serverstand übernehmen</button>
+              </div>
+            </div>
             <p class="alert" id="registration-message" role="status" aria-live="polite" hidden></p>
             <div class="form-actions">
               <button class="btn btn-yellow" type="submit" id="registration-submit">Speichern</button>
@@ -217,11 +239,11 @@
         </section>
         <section class="panel" aria-labelledby="festival-data-title">
           <h2 id="festival-data-title">Wann und wo</h2>
-          <ul class="meta-list">
-            <li><span>Termin</span><strong id="data-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</strong></li>
-            <li><span>Ort</span><strong id="data-location">Remseder Straße 21, 49196 Bad Laer</strong></li>
-            <li><span>Bereich</span><strong id="data-location-detail">Linker Teil der Halle (nördlich) · Party-Location</strong></li>
-          </ul>
+          <dl class="meta-list">
+            <div><dt>Termin</dt><dd id="data-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</dd></div>
+            <div><dt>Ort</dt><dd id="data-location">Remseder Straße 21, 49196 Bad Laer</dd></div>
+            <div><dt>Bereich</dt><dd id="data-location-detail">Linker Teil der Halle (nördlich) · Party-Location</dd></div>
+          </dl>
           <div class="alert" id="data-private-info" hidden></div>
           <p class="hint" id="data-contact-line" hidden></p>
         </section>

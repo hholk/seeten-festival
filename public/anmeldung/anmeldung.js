@@ -3,7 +3,6 @@ import {
   ARRIVAL_SLOTS,
   SLOT_KEYS,
   dayLabel,
-  decodePlanValue,
   encodePlanValue,
   normalizePlanInput,
   planValueLabel,
@@ -67,6 +66,13 @@ let loginPending = false;
 let registrationPending = false;
 let resendState = { remaining: null, until: 0, timer: null };
 let logoutPending = false;
+let pendingDraft = null; // { email, payload } – nur im Speicher, nie localStorage
+let conflictState = null; // { fresh, attempted }
+
+const conflictPanel = $("#conflict-panel");
+const conflictText = $("#conflict-text");
+const conflictKeep = $("#conflict-keep");
+const conflictServer = $("#conflict-server");
 
 function setStep(step) {
   for (const list of $$(".flow-progress")) {
@@ -87,6 +93,7 @@ function show(view) {
   loginView.hidden = view !== "login";
   memberView.hidden = view !== "member";
   logoutButton.hidden = view !== "member";
+  document.body.classList.toggle("is-member-view", view === "member");
   if (view === "login") setStep(1);
   if (view === "member") setStep(2);
 }
@@ -109,26 +116,51 @@ function selectedRadioLabel(name, labels, fallback = "Noch offen") {
   return labels[checked?.value] || fallback;
 }
 
-function fillPlanSelect(select, days, day, slot) {
+const PLAN_SHORT_HINTS = { morning: "6–12", afternoon: "12–18", night: "18–6" };
+
+function fillPlanDaySelect(select, days, value) {
   if (!select) return;
   select.replaceChildren();
   const open = document.createElement("option");
   open.value = "";
-  open.textContent = "Noch offen";
+  open.textContent = "Tag: Noch offen";
   select.append(open);
   for (const date of days || []) {
-    const group = document.createElement("optgroup");
-    group.label = dayLabel(date);
-    for (const entry of ARRIVAL_SLOTS) {
-      const option = document.createElement("option");
-      option.value = encodePlanValue(date, entry.key);
-      option.textContent = `${dayLabel(date)} · ${entry.label} (${entry.hint})`;
-      group.append(option);
-    }
-    select.append(group);
+    const option = document.createElement("option");
+    option.value = date;
+    option.textContent = dayLabel(date);
+    select.append(option);
   }
-  select.value = encodePlanValue(day, slot);
-  if (select.value !== encodePlanValue(day, slot)) select.value = "";
+  select.value = value && (days || []).includes(value) ? value : "";
+}
+
+function fillPlanSlotSelect(select, value) {
+  if (!select) return;
+  select.replaceChildren();
+  const open = document.createElement("option");
+  open.value = "";
+  open.textContent = "Zeit: Noch offen";
+  select.append(open);
+  for (const entry of ARRIVAL_SLOTS) {
+    const option = document.createElement("option");
+    option.value = entry.key;
+    option.textContent = `${entry.label} (${PLAN_SHORT_HINTS[entry.key] || entry.hint})`;
+    select.append(option);
+  }
+  select.value = SLOT_KEYS.includes(value) ? value : "";
+}
+
+function readPlanEndpoint(prefix) {
+  return {
+    day: $(`#${prefix}-day`)?.value || "",
+    slot: $(`#${prefix}-slot`)?.value || "",
+  };
+}
+
+function writePlanEndpoint(prefix, day, slot) {
+  const weekdays = currentMember?.festival?.days || [];
+  fillPlanDaySelect($(`#${prefix}-day`), weekdays, day || "");
+  fillPlanSlotSelect($(`#${prefix}-slot`), slot || "");
 }
 
 function renderLegacyNote(selector, label, text) {
@@ -168,7 +200,7 @@ function updatePartyTotal() {
 function updateAttendanceSections() {
   const attendance = registrationForm.elements.attendance.value || "noch_offen";
   const coming = attendance === "zugesagt";
-  for (const id of ["#party-group", "#camping-group", "#food-group", "#food-notes-group", "#travel-group"]) {
+  for (const id of ["#party-group", "#stay-section", "#travel-section"]) {
     const section = $(id);
     if (section) section.hidden = !coming;
   }
@@ -180,45 +212,53 @@ function slotIndex(slot) {
 }
 
 function updatePlanUi() {
-  const arrivalSelect = $("#arrival-plan");
-  const departureSelect = $("#departure-plan");
-  if (!arrivalSelect || !departureSelect) return;
+  const arrival = readPlanEndpoint("arrival");
+  const departure = readPlanEndpoint("departure");
   const days = currentMember?.festival?.days || [];
-  const arrival = decodePlanValue(arrivalSelect.value);
-  const departure = decodePlanValue(departureSelect.value);
-  // Frühere Abreisen deaktivieren, ohne die bestehende Auswahl still zu ersetzen.
-  for (const option of departureSelect.options) {
-    if (!option.value) {
-      option.disabled = false;
-      continue;
-    }
-    const dep = decodePlanValue(option.value);
-    let invalid = false;
-    if (arrival.day && dep.day) {
-      const aDay = days.indexOf(arrival.day);
-      const dDay = days.indexOf(dep.day);
-      invalid =
-        dDay < aDay || (dDay === aDay && slotIndex(dep.slot) < slotIndex(arrival.slot));
-    }
-    option.disabled = invalid;
+  const arrivalDayIndex = days.indexOf(arrival.day);
+  const departureDayIndex = days.indexOf(departure.day);
+
+  // Frühere Abreisetage/-zeiten deaktivieren, ohne die Auswahl still zu ersetzen.
+  for (const option of $$("#departure-day option")) {
+    if (!option.value) continue;
+    option.disabled = arrival.day && days.indexOf(option.value) < arrivalDayIndex;
   }
-  const departureInvalid = departureSelect.selectedOptions[0]?.disabled === true;
-  departureSelect.setAttribute("aria-invalid", String(departureInvalid));
+  for (const option of $$("#departure-slot option")) {
+    if (!option.value) continue;
+    const sameDay = arrival.day && departure.day && arrival.day === departure.day;
+    option.disabled = Boolean(
+      sameDay && arrival.slot && slotIndex(option.value) < slotIndex(arrival.slot),
+    );
+  }
+  const departureDayInvalid = $("#departure-day")?.selectedOptions[0]?.disabled === true;
+  const departureSlotInvalid = $("#departure-slot")?.selectedOptions[0]?.disabled === true;
+  const departureInvalid = departureDayInvalid || departureSlotInvalid;
+  $("#departure-day")?.setAttribute("aria-invalid", String(departureInvalid));
+
+  const arrivalComplete = arrival.day && arrival.slot;
+  const arrivalPartial = Boolean(arrival.day || arrival.slot) && !arrivalComplete;
   const arrivalSummary = $("#arrival-summary");
-  const departureSummary = $("#departure-summary");
   if (arrivalSummary) {
-    arrivalSummary.textContent = arrival.day
-      ? `Ausgewählt: ${planValueLabel(arrival.day, arrival.slot)}`
-      : "Noch offen – du kannst das später ergänzen.";
+    arrivalSummary.hidden = !(arrival.day || arrival.slot);
+    arrivalSummary.classList.toggle("is-error", arrivalPartial);
+    arrivalSummary.textContent = arrivalPartial
+      ? "Bitte Tag und Tageszeit der Anreise wählen."
+      : `Anreise: ${dayLabel(arrival.day)} · ${slotLabel(arrival.slot, { withHint: false })}`;
   }
+  const departureComplete = departure.day && departure.slot;
+  const departurePartial = Boolean(departure.day || departure.slot) && !departureComplete;
+  const departureSummary = $("#departure-summary");
   if (departureSummary) {
+    departureSummary.hidden = !(departure.day || departure.slot);
+    const invalid = departureInvalid || departurePartial;
+    departureSummary.classList.toggle("is-error", invalid);
     departureSummary.textContent = departureInvalid
-      ? "Bitte eine Abreise nach der Anreise wählen."
-      : departure.day
-        ? `Ausgewählt: ${planValueLabel(departure.day, departure.slot)}`
-        : "Noch offen – du kannst das später ergänzen.";
-    departureSummary.classList.toggle("is-error", departureInvalid);
+      ? "Abreise muss nach der Anreise liegen."
+      : departurePartial
+        ? "Bitte Tag und Tageszeit der Abreise wählen."
+        : `Abreise: ${dayLabel(departure.day)} · ${slotLabel(departure.slot, { withHint: false })}`;
   }
+  void departureDayIndex;
 }
 
 function setFormDisabled(disabled) {
@@ -233,6 +273,8 @@ function setFormDisabled(disabled) {
 function renderMember(data) {
   currentMember = data;
   formDirty = false;
+  conflictState = null;
+  if (conflictPanel) conflictPanel.hidden = true;
   const { email, registration, festival } = data;
   setText("#member-email", email, "");
   setText("#data-dates", festival.dates, "Freitag, 30. Juli – Sonntag, 1. August 2027");
@@ -263,9 +305,8 @@ function renderMember(data) {
   setRadioValue("camping", registration.camping || "noch_offen");
   setRadioValue("foodPreference", registration.food_preference || "noch_offen");
   registrationForm.elements.foodNotes.value = registration.food_notes || "";
-  const planDays = Array.isArray(festival.days) ? festival.days : [];
-  fillPlanSelect($("#arrival-plan"), planDays, registration.arrival_day, registration.arrival_slot);
-  fillPlanSelect($("#departure-plan"), planDays, registration.departure_day, registration.departure_slot);
+  writePlanEndpoint("arrival", registration.arrival_day, registration.arrival_slot);
+  writePlanEndpoint("departure", registration.departure_day, registration.departure_slot);
   renderLegacyNote("#arrival-legacy", "Anreise", registration.arrival);
   renderLegacyNote("#departure-legacy", "Abreise", registration.departure);
   registrationForm.elements.notes.value = registration.notes || "";
@@ -480,6 +521,65 @@ async function requestCode(email) {
   return message;
 }
 
+function restoreDraftToForm(payload) {
+  registrationForm.elements.displayName.value = payload.displayName || "";
+  registrationForm.elements.adults.value = String(payload.adults ?? 1);
+  registrationForm.elements.children.value = String(payload.children ?? 0);
+  registrationForm.elements.newsletter.checked = Boolean(payload.newsletter);
+  setRadioValue("attendance", payload.attendance || "noch_offen");
+  setRadioValue("camping", payload.camping || "noch_offen");
+  setRadioValue("foodPreference", payload.foodPreference || "noch_offen");
+  registrationForm.elements.foodNotes.value = payload.foodNotes || "";
+  registrationForm.elements.notes.value = payload.notes || "";
+  if (notesDetails) notesDetails.open = Boolean(String(payload.notes || "").trim());
+  writePlanEndpoint("arrival", payload.arrivalDay || "", payload.arrivalSlot || "");
+  writePlanEndpoint("departure", payload.departureDay || "", payload.departureSlot || "");
+  registrationForm.elements.privacyAccepted.checked = Boolean(payload.privacyAccepted);
+  updateAttendanceSections();
+  updatePlanUi();
+  updateStepperButtons();
+  showSummary(false);
+  formDirty = true;
+}
+
+function handleAuthenticated(data) {
+  renderMember(data);
+  if (pendingDraft) {
+    const draft = pendingDraft;
+    pendingDraft = null;
+    if (draft.email === String(data.email || "").toLowerCase()) {
+      restoreDraftToForm(draft.payload);
+      registrationMessage.textContent =
+        "Deine nicht gespeicherten Änderungen wurden wiederhergestellt. Bitte prüfe sie und speichere erneut.";
+      registrationMessage.className = "alert alert-ok";
+      registrationMessage.hidden = false;
+      return;
+    }
+  }
+  if (summaryPanel.hidden) {
+    const first = $('input[name="attendance"]:checked', registrationForm) || $('input[name="attendance"]', registrationForm);
+    first?.focus();
+  } else if (summaryTitle) {
+    summaryTitle.focus();
+  }
+}
+
+function showConflictPanel(fresh) {
+  if (!conflictPanel) return;
+  conflictPanel.hidden = false;
+  const closed = fresh?.festival?.registrationOpen === false;
+  if (conflictText) {
+    conflictText.textContent = closed
+      ? "Diese Rückmeldung wurde zwischenzeitlich geändert und die Anmeldung ist jetzt geschlossen. Deine Eingaben sind noch hier – du kannst den Serverstand übernehmen."
+      : "Diese Rückmeldung wurde zwischenzeitlich in einer anderen Sitzung geändert. Deine Eingaben sind noch hier – wähle bewusst, was gelten soll.";
+  }
+  if (conflictKeep) conflictKeep.disabled = closed;
+  if (registrationMessage) registrationMessage.hidden = true;
+  const target = conflictKeep && !conflictKeep.disabled ? conflictKeep : conflictServer;
+  conflictPanel.scrollIntoView?.({ block: "nearest", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth" });
+  target?.focus({ preventScroll: true });
+}
+
 function showMagicLink({ email, code }) {
   show("login");
   showCodeStage({ email, focusCode: false });
@@ -615,13 +715,7 @@ loginForm.addEventListener("submit", async (event) => {
     resendState = { remaining: null, until: 0, timer: null };
     const data = await api("/api/me");
     loginForm.elements.code.value = "";
-    renderMember(data);
-    if (summaryPanel.hidden) {
-      const first = $('input[name="attendance"]:checked', registrationForm) || $('input[name="attendance"]', registrationForm);
-      first?.focus();
-    } else if (summaryTitle) {
-      summaryTitle.focus();
-    }
+    handleAuthenticated(data);
   } catch (error) {
     loginError.textContent =
       error.status === 0
@@ -647,7 +741,7 @@ registrationForm.addEventListener("change", (event) => {
   const target = event.target;
   if (target?.name === "attendance") updateAttendanceSections();
   if (target?.name === "adults" || target?.name === "children") updatePartyTotal();
-  if (target?.id === "arrival-plan" || target?.id === "departure-plan") updatePlanUi();
+  if (["arrival-day", "arrival-slot", "departure-day", "departure-slot"].includes(target?.id)) updatePlanUi();
 });
 
 for (const button of $$(".stepper-btn", registrationForm)) {
@@ -698,6 +792,8 @@ registrationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (registrationPending) return;
   registrationMessage.hidden = true;
+  if (conflictPanel) conflictPanel.hidden = true;
+  conflictState = null;
   const checkout = (message, element) => {
     markFieldError(element, message);
     loginError.hidden = true;
@@ -715,8 +811,8 @@ registrationForm.addEventListener("submit", async (event) => {
     return;
   }
 
-  const arrivalPlan = decodePlanValue($("#arrival-plan")?.value || "");
-  const departurePlan = decodePlanValue($("#departure-plan")?.value || "");
+  const arrivalPlan = readPlanEndpoint("arrival");
+  const departurePlan = readPlanEndpoint("departure");
   let planFields = {};
   if (attendance === "zugesagt") {
     const planCheck = normalizePlanInput(
@@ -731,8 +827,8 @@ registrationForm.addEventListener("submit", async (event) => {
     if (!planCheck.ok) {
       const target =
         planCheck.error.includes("Abreise") && !planCheck.error.includes("Anreise")
-          ? $("#departure-plan")
-          : $("#arrival-plan");
+          ? ($("#departure-day")?.value ? $("#departure-slot") : $("#departure-day"))
+          : ($("#arrival-day")?.value ? $("#arrival-slot") : $("#arrival-day"));
       checkout(planCheck.error, target);
       return;
     }
@@ -789,6 +885,7 @@ registrationForm.addEventListener("submit", async (event) => {
     });
     const saved = data.registration;
     formDirty = false;
+    pendingDraft = null;
     renderMember({ ...currentMember, newsletter: payload.newsletter, registration: saved });
     const savedAttendance = saved.attendance;
     const message =
@@ -802,31 +899,33 @@ registrationForm.addEventListener("submit", async (event) => {
       const first = $('input[name="attendance"]:checked', registrationForm);
       first?.focus();
     } else {
+      // renderMember zeigt die Zusammenfassung; Erfolgstext danach setzen,
+      // damit showSummary ihn nicht wieder ausblendet.
       const target = $("#summary-message");
       target.textContent = message;
       target.className = "alert alert-ok";
       target.hidden = false;
-      showSummary(true, { focus: true });
+      summaryTitle?.focus();
     }
   } catch (error) {
     if (error.status === 401) {
+      pendingDraft = { email: String(currentMember?.email || "").toLowerCase(), payload };
       stopResendTimer();
       show("login");
-      showCodeStage({ email: lastRequestedEmail || "", focusCode: true });
-      loginError.textContent = "Deine Sitzung ist abgelaufen. Bitte erneut anmelden.";
+      showCodeStage({ email: currentMember?.email || lastRequestedEmail || "", focusCode: true });
+      loginError.textContent =
+        "Deine Sitzung ist abgelaufen. Deine nicht gespeicherten Änderungen bleiben für diese E-Mail erhalten – bitte melde dich erneut an.";
       loginError.hidden = false;
     } else if (error.status === 409) {
       try {
         const fresh = await api("/api/me");
-        renderMember(fresh);
-        showSummary(false);
-        formDirty = true;
+        conflictState = { fresh, attempted: payload };
+        showConflictPanel(fresh);
       } catch {
-        // Ursprüngliche Fehlermeldung bleibt sichtbar.
+        registrationMessage.textContent = error.message || "Deine Angaben wurden zwischenzeitlich geändert. Bitte prüfen und erneut speichern.";
+        registrationMessage.className = "alert alert-error";
+        registrationMessage.hidden = false;
       }
-      registrationMessage.textContent = error.message || "Deine Angaben wurden zwischenzeitlich geändert. Bitte prüfen und erneut speichern.";
-      registrationMessage.className = "alert alert-error";
-      registrationMessage.hidden = false;
     } else {
       registrationMessage.textContent = error.message;
       registrationMessage.className = "alert alert-error";
@@ -841,6 +940,64 @@ registrationForm.addEventListener("submit", async (event) => {
   }
 });
 
+conflictKeep?.addEventListener("click", () => {
+  if (!conflictState) return;
+  const { fresh, attempted } = conflictState;
+  if (fresh?.festival?.registrationOpen === false) return;
+  const daysBefore = JSON.stringify(currentMember?.festival?.days || []);
+  const daysAfter = JSON.stringify(fresh?.festival?.days || []);
+  currentMember = { ...fresh };
+  conflictState = null;
+  if (conflictPanel) conflictPanel.hidden = true;
+  if (daysBefore !== daysAfter) {
+    // Event-Konfiguration hat sich geändert: Reisezeiten gegen neue Tage prüfen,
+    // übrige Eingaben bleiben erhalten, keine stillen veralteten Werte senden.
+    writePlanEndpoint("arrival", attempted.arrivalDay || "", attempted.arrivalSlot || "");
+    writePlanEndpoint("departure", attempted.departureDay || "", attempted.departureSlot || "");
+    updatePlanUi();
+    const check = normalizePlanInput(
+      {
+        arrivalDay: attempted.arrivalDay || "",
+        arrivalSlot: attempted.arrivalSlot || "",
+        departureDay: attempted.departureDay || "",
+        departureSlot: attempted.departureSlot || "",
+      },
+      fresh?.festival?.days || [],
+    );
+    if (!check.ok) {
+      formDirty = true;
+      showSummary(false);
+      registrationMessage.textContent =
+        "Die Festivaltage wurden geändert. Deine übrigen Eingaben bleiben erhalten – bitte wähle Anreise und Abreise neu.";
+      registrationMessage.className = "alert alert-error";
+      registrationMessage.hidden = false;
+      $("#arrival-day")?.focus();
+      return;
+    }
+  }
+  showSummary(false);
+  formDirty = true;
+  registrationMessage.textContent = "Deine Änderungen bleiben erhalten. Bitte prüfe sie und speichere erneut.";
+  registrationMessage.className = "alert alert-ok";
+  registrationMessage.hidden = false;
+  $("#registration-submit")?.focus();
+});
+
+conflictServer?.addEventListener("click", () => {
+  if (!conflictState) return;
+  const { fresh } = conflictState;
+  conflictState = null;
+  if (conflictPanel) conflictPanel.hidden = true;
+  renderMember(fresh);
+  showSummary(false);
+  formDirty = false;
+  registrationMessage.textContent = "Serverstand übernommen. Deine Eingaben entsprechen jetzt dem gespeicherten Stand.";
+  registrationMessage.className = "alert alert-ok";
+  registrationMessage.hidden = false;
+  const first = $('input[name="attendance"]:checked', registrationForm);
+  first?.focus();
+});
+
 logoutButton.addEventListener("click", async () => {
   if (logoutPending) return;
   logoutPending = true;
@@ -851,6 +1008,9 @@ logoutButton.addEventListener("click", async () => {
   } finally {
     logoutPending = false;
     formDirty = false;
+    pendingDraft = null;
+    conflictState = null;
+    if (conflictPanel) conflictPanel.hidden = true;
     loginForm.hidden = true;
     show("login");
     showRequestStage({ focus: true });

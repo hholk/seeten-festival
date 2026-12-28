@@ -148,14 +148,18 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     const page = await desktopContext.newPage();
     const errors = collectErrors(page);
     await guestLogin(page, base, sentEmails, "gast-a@example.test");
-    assert.equal(await page.locator("#registration-form select[name='arrivalPlan'] option").count(), 10);
-    assert.equal(await page.locator("#registration-form select[name='departurePlan'] option").count(), 10);
+    assert.equal(await page.locator("#arrival-day option").count(), 4);
+    assert.equal(await page.locator("#arrival-slot option").count(), 4);
+    assert.equal(await page.locator("#departure-day option").count(), 4);
+    assert.equal(await page.locator("#departure-slot option").count(), 4);
     await page.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await page.locator('#registration-form input[name="displayName"]').fill("Anna Beispiel");
     await page.locator('#registration-form select[name="adults"]').selectOption("2");
     await page.locator('#registration-form select[name="children"]').selectOption("1");
-    await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-30|morning");
-    await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|afternoon");
+    await page.locator('#arrival-day').selectOption("2027-07-30");
+    await page.locator('#arrival-slot').selectOption("morning");
+    await page.locator('#departure-day').selectOption("2027-08-01");
+    await page.locator('#departure-slot').selectOption("afternoon");
     await page.screenshot({ path: join(screenshotDir, "seeten-a2-anmeldung-1280.png"), fullPage: true });
     await page.locator('#registration-form input[name="privacyAccepted"]').check();
     await page.locator("#registration-submit").click();
@@ -168,22 +172,26 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     await page.reload();
     await page.waitForSelector("#summary-panel:not([hidden])");
     await page.locator("#edit-registration").click();
-    assert.equal(await page.locator('#registration-form select[name="arrivalPlan"]').inputValue(), "2027-07-30|morning");
-    assert.equal(await page.locator('#registration-form select[name="departurePlan"]').inputValue(), "2027-08-01|afternoon");
+    assert.equal(await page.locator('#arrival-day').inputValue(), "2027-07-30");
+    assert.equal(await page.locator('#arrival-slot').inputValue(), "morning");
+    assert.equal(await page.locator('#departure-day').inputValue(), "2027-08-01");
+    assert.equal(await page.locator('#departure-slot').inputValue(), "afternoon");
     assert.equal(await page.locator('#registration-form select[name="adults"]').inputValue(), "2");
     assert.equal(await page.locator('#registration-form select[name="children"]').inputValue(), "1");
 
-    // Frühere Abreise wird im Abreise-Select deaktiviert und nicht still ersetzt.
-    await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-31|afternoon");
-    const morningDisabled = await page
-      .locator('#registration-form select[name="departurePlan"] option[value="2027-07-31|morning"]')
-      .isDisabled();
+    // Frühere Abreise wird deaktiviert und nicht still ersetzt.
+    await page.locator('#arrival-day').selectOption("2027-07-31");
+    await page.locator('#arrival-slot').selectOption("afternoon");
+    await page.locator('#departure-day').selectOption("2027-07-31");
+    const morningDisabled = await page.locator('#departure-slot option[value="morning"]').isDisabled();
     assert.equal(morningDisabled, true, "Frühere Abreise am selben Tag muss deaktiviert sein");
-    assert.equal(await page.locator('#registration-form select[name="departurePlan"]').inputValue(), "2027-08-01|afternoon");
-    await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-07-31|night");
+    assert.equal(await page.locator('#departure-slot').inputValue(), "afternoon");
+    await page.locator('#departure-slot').selectOption("night");
     // Danach wieder gültig speichern und Parteigröße ändern.
-    await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-30|morning");
-    await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|afternoon");
+    await page.locator('#arrival-day').selectOption("2027-07-30");
+    await page.locator('#arrival-slot').selectOption("morning");
+    await page.locator('#departure-day').selectOption("2027-08-01");
+    await page.locator('#departure-slot').selectOption("afternoon");
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");
     await desktopContext.close();
@@ -196,8 +204,10 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     await guestLogin(mobile, base, sentEmails, "gast-b@example.test");
     await mobile.locator('#registration-form input[name="displayName"]').fill("Berta Mobil");
     await mobile.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
-    await mobile.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-31|night");
-    await mobile.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|night");
+    await mobile.locator('#arrival-day').selectOption("2027-07-31");
+    await mobile.locator('#arrival-slot').selectOption("night");
+    await mobile.locator('#departure-day').selectOption("2027-08-01");
+    await mobile.locator('#departure-slot').selectOption("night");
     const mobileDims = await mobile.evaluate(() => ({
       viewport: document.documentElement.clientWidth,
       scroll: document.documentElement.scrollWidth,
@@ -211,8 +221,10 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     await mobile.reload();
     await mobile.waitForSelector("#summary-panel:not([hidden])");
     await mobile.locator("#edit-registration").click();
-    assert.equal(await mobile.locator('#registration-form select[name="arrivalPlan"]').inputValue(), "2027-07-31|night");
-    assert.equal(await mobile.locator('#registration-form select[name="departurePlan"]').inputValue(), "2027-08-01|night");
+    assert.equal(await mobile.locator('#arrival-day').inputValue(), "2027-07-31");
+    assert.equal(await mobile.locator('#arrival-slot').inputValue(), "night");
+    assert.equal(await mobile.locator('#departure-day').inputValue(), "2027-08-01");
+    assert.equal(await mobile.locator('#departure-slot').inputValue(), "night");
     await mobileContext.close();
     assert.deepEqual(mobileErrors, []);
 
@@ -226,7 +238,8 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     assert.equal(await legacyPage.locator("#arrival-legacy").isVisible(), true);
     assert.match(await legacyPage.locator("#arrival-legacy").textContent(), /Freitagabend/);
     assert.match(await legacyPage.locator("#departure-legacy").textContent(), /Sonntagmittag/);
-    assert.equal(await legacyPage.locator('#registration-form select[name="arrivalPlan"]').inputValue(), "");
+    assert.equal(await legacyPage.locator('#arrival-day').inputValue(), "");
+    assert.equal(await legacyPage.locator('#arrival-slot').inputValue(), "");
     await legacyPage.locator("#registration-submit").click();
     await legacyPage.waitForSelector("#summary-panel:not([hidden])");
     const legacyAfter = await request(base, "/api/me", {

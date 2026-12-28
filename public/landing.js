@@ -61,6 +61,16 @@ function applyEvent(event) {
     if (mapLink) {
       mapLink.href = `https://www.openstreetmap.org/search?query=${encodeURIComponent(event.location)}`;
     }
+    const knownLocation = "Remseder Straße 21, 49196 Bad Laer";
+    const aerialBlock = document.querySelector(".aerial-block");
+    const isKnown = String(event.location).trim() === knownLocation;
+    aerialBlock?.classList.toggle("is-illustrative", !isKnown);
+    const note = $("#aerial-note");
+    if (note) {
+      note.textContent = isKnown
+        ? "Gelb markiert: der linke, nördliche Hallenteil."
+        : "Illustration – die genaue Lage steht in der Adresse und auf der Karte.";
+    }
   }
   registrationOpen = event.registrationOpen !== false;
   for (const cta of document.querySelectorAll("[data-registration-cta]")) {
@@ -126,7 +136,7 @@ function setupScrollReveal() {
     },
     { rootMargin: "0px 0px -8% 0px", threshold: 0.05 },
   );
-  for (const section of document.querySelectorAll(".reveal")) observer.observe(section);
+  for (const section of document.querySelectorAll(".reveal-art")) observer.observe(section);
 }
 
 function applyContent({ content, photoAlbum } = {}) {

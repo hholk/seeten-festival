@@ -178,8 +178,9 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     card.dataset.todoId = todo.id;
     card.dataset.todoStatus = todo.status;
     card.tabIndex = 0;
-    card.setAttribute("role", "button");
-    card.setAttribute("aria-label", `${todo.title} – Details öffnen. Pfeiltasten verschieben die Karte.`);
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-roledescription", "Karte");
+    card.setAttribute("aria-label", `${todo.title} – Enter öffnet Details, Pfeiltasten verschieben, M öffnet das Kartenmenü.`);
 
     card.append(el("span", "todo-card-title", todo.title));
 

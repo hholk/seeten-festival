@@ -324,19 +324,23 @@ test("Browser A3: Landing-Poster, Gäste-Login, conditionale RSVP, 390/320, redu
     await fp.locator('#registration-form input[name="camping"][value="halle"]').check();
     await fp.locator('#registration-form input[name="foodPreference"][value="vegetarisch"]').check();
     await fp.locator('#registration-form input[name="foodNotes"]').fill("keine Nüsse");
-    await fp.locator("#arrival-plan").selectOption("2027-07-30|morning");
+    await fp.locator("#arrival-day").selectOption("2027-07-30");
+    await fp.locator("#arrival-slot").selectOption("morning");
     assert.equal(
-      await fp.locator('#departure-plan option[value="2027-07-30|morning"]').isDisabled(),
-      false,
-      "Gleicher Tag abends/morgens: Vormittag nach Vormittag erlaubt",
+      await fp.locator('#departure-day option[value="2027-07-29"]').count(),
+      0,
+      "Nur konfigurierte Festivaltage",
     );
-    await fp.locator("#departure-plan").selectOption("2027-08-01|afternoon");
+    await fp.locator("#departure-day").selectOption("2027-08-01");
+    assert.equal(await fp.locator('#departure-slot option[value="morning"]').isDisabled(), false);
+    await fp.locator("#departure-slot").selectOption("afternoon");
     assert.match(await fp.locator("#arrival-summary").innerText(), /Fr\., 30\.07\./);
     await fp.locator('#registration-form input[name="privacyAccepted"]').check();
     await fp.screenshot({ path: join(shots, "seeten-a3-rsvp-yes-1280.png"), fullPage: true });
     await fp.locator("#registration-submit").click();
     await fp.waitForSelector("#summary-panel:not([hidden])");
     assert.match(await fp.locator("#summary-message").innerText(), /Gespeichert/);
+    assert.equal(await fp.locator("#summary-message").isVisible(), true, "Erfolgstext muss sichtbar bleiben");
     assert.match(await fp.locator("#summary-list").innerText(), /Ich bin dabei[\s\S]*2 Erwachsene, 1 Kind[\s\S]*In der Halle[\s\S]*Vegetarisch[\s\S]*Anreise[\s\S]*Abreise/);
     assert.equal(await fp.evaluate(() => document.activeElement?.id), "summary-title", "Fokus nach Speichern auf Zusammenfassung");
     await fp.screenshot({ path: join(shots, "seeten-a3-rsvp-saved-1280.png"), fullPage: true });
@@ -372,8 +376,10 @@ test("Browser A3: Landing-Poster, Gäste-Login, conditionale RSVP, 390/320, redu
     assert.equal(await fp.locator('#registration-form select[name="children"]').inputValue(), "1");
     assert.equal(await fp.locator('#registration-form input[name="camping"][value="halle"]').isChecked(), true);
     assert.equal(await fp.locator('#registration-form input[name="foodPreference"][value="vegetarisch"]').isChecked(), true);
-    assert.equal(await fp.locator("#arrival-plan").inputValue(), "2027-07-30|morning");
-    assert.equal(await fp.locator("#departure-plan").inputValue(), "2027-08-01|afternoon");
+    assert.equal(await fp.locator("#arrival-day").inputValue(), "2027-07-30");
+    assert.equal(await fp.locator("#arrival-slot").inputValue(), "morning");
+    assert.equal(await fp.locator("#departure-day").inputValue(), "2027-08-01");
+    assert.equal(await fp.locator("#departure-slot").inputValue(), "afternoon");
     assert.equal(await fp.locator('#registration-form input[name="foodNotes"]').inputValue(), "keine Nüsse");
     await fp.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     if (await fp.locator("#privacy-row").isVisible()) await fp.locator('#registration-form input[name="privacyAccepted"]').check();
@@ -401,12 +407,14 @@ test("Browser A3: Landing-Poster, Gäste-Login, conditionale RSVP, 390/320, redu
     await gm.locator("#login-submit").click();
     await gm.waitForSelector("#member-view:not([hidden])");
     await gm.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
-    await gm.locator("#arrival-plan").selectOption("2027-07-31|night");
-    await gm.locator("#departure-plan").selectOption("2027-08-01|night");
+    await gm.locator("#arrival-day").selectOption("2027-07-31");
+    await gm.locator("#arrival-slot").selectOption("night");
+    await gm.locator("#departure-day").selectOption("2027-08-01");
+    await gm.locator("#departure-slot").selectOption("night");
     const mdims2 = await gm.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth }));
     assert.equal(mdims2.scroll, mdims2.viewport);
-    const nightHint = await gm.locator("#arrival-plan option:checked").innerText();
-    assert.match(nightHint, /18–6 Uhr/);
+    const nightHint = await gm.locator("#arrival-slot option:checked").innerText();
+    assert.match(nightHint, /18–6/);
     await gm.screenshot({ path: join(shots, "seeten-a3-rsvp-date-390.png"), fullPage: true });
     assert.deepEqual(gerrors, []);
     await guestMobile.close();
