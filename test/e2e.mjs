@@ -123,12 +123,12 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     assert.equal(await page.locator("#member-email").textContent(), "gast@example.com");
     assert.match(await page.locator("#data-location-detail").innerText(), /Linker Teil der Halle \(nördlich\).*Party-Location/);
 
+    await page.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await page.locator('#registration-form input[name="displayName"]').fill("Lena Beispiel");
     await page.locator('#registration-form select[name="adults"]').selectOption("2");
     await page.locator('#registration-form select[name="children"]').selectOption("1");
-    await page.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
-    await page.locator('#registration-form select[name="camping"]').selectOption("halle");
-    await page.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
+    await page.locator('#registration-form input[name="camping"][value="halle"]').check();
+    await page.locator('#registration-form input[name="foodPreference"][value="vegetarisch"]').check();
     await page.locator('#registration-form input[name="foodNotes"]').fill("keine Nüsse");
     await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-30|afternoon");
     await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|morning");
@@ -142,14 +142,14 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await page.reload();
     await page.waitForSelector("#summary-panel:not([hidden])");
     await page.locator("#edit-registration").click();
-    assert.equal(await page.locator('#registration-form select[name="camping"]').inputValue(), "halle");
-    await page.locator('#registration-form select[name="camping"]').selectOption("zelt");
+    assert.equal(await page.locator('#registration-form input[name="camping"][value="halle"]').isChecked(), true);
+    await page.locator('#registration-form input[name="camping"][value="zelt"]').check();
     await page.locator('#registration-form input[name="newsletter"]').uncheck();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");
     assert.match(await page.locator("#summary-list").innerText(), /Zelt[\s\S]*abbestellt/);
     await page.locator("#edit-registration").click();
-    await page.locator('#registration-form select[name="camping"]').selectOption("halle");
+    await page.locator('#registration-form input[name="camping"][value="halle"]').check();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");
 
@@ -642,12 +642,12 @@ test("Browser D: Offline-Fehler, Keyboard-Todo-Move, Dialog-Fokus, Mobile/A11y",
     await guest.waitForSelector("#member-view:not([hidden])");
 
     await guest.route("**/api/me/registration", (route) => route.abort());
+    await guest.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await guest.locator('#registration-form input[name="displayName"]').fill("Offline Gast");
     await guest.locator('#registration-form select[name="adults"]').selectOption("2");
     await guest.locator('#registration-form select[name="children"]').selectOption("1");
-    await guest.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
-    await guest.locator('#registration-form select[name="camping"]').selectOption("halle");
-    await guest.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
+    await guest.locator('#registration-form input[name="camping"][value="halle"]').check();
+    await guest.locator('#registration-form input[name="foodPreference"][value="vegetarisch"]').check();
     await guest.locator('#registration-form input[name="privacyAccepted"]').check();
     await guest.locator("#registration-submit").click();
     await guest.waitForFunction(() => document.querySelector("#registration-message")?.textContent.includes("Netzwerkfehler"));

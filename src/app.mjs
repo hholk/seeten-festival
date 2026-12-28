@@ -416,12 +416,18 @@ export async function handleApiRequest(request, env, options = {}) {
       return jsonResponse(503, { error: "Der Anmeldedienst ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
     }
     if (!ipLimit.allowed || !emailLimit.allowed) {
+      const retryAfterSeconds = Math.max(1, Math.max(ipLimit.retryAfter, emailLimit.retryAfter));
       return jsonResponse(
         429,
-        { error: "Zu viele Code-Anfragen. Bitte warte ein paar Minuten." },
-        { "Retry-After": String(Math.max(ipLimit.retryAfter, emailLimit.retryAfter)) },
+        { error: "Zu viele Code-Anfragen. Bitte warte ein paar Minuten.", retryAfterSeconds },
+        { "Retry-After": String(retryAfterSeconds) },
       );
     }
+    const rateLimitInfo = {
+      remaining: Math.min(ipLimit.remaining, emailLimit.remaining),
+      limit: Math.min(12, 5),
+      retryAfterSeconds: Math.max(ipLimit.retryAfter, emailLimit.retryAfter),
+    };
 
     const provider = getMailProvider(env);
     if (provider === "none") {
@@ -438,12 +444,14 @@ export async function handleApiRequest(request, env, options = {}) {
       return jsonResponse(200, {
         ok: true,
         message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt. Schau auch im Spam-Ordner nach.",
+        rateLimit: rateLimitInfo,
       });
     }
     if (event.invitationOnly && !invitation) {
       return jsonResponse(200, {
         ok: true,
         message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt. Schau auch im Spam-Ordner nach.",
+        rateLimit: rateLimitInfo,
       });
     }
 
@@ -469,6 +477,7 @@ export async function handleApiRequest(request, env, options = {}) {
     return jsonResponse(200, {
       ok: true,
       message: "Wir haben dir einen 6-stelligen Anmeldecode an deine E-Mail-Adresse geschickt. Er ist 15 Minuten gültig. Schau auch im Spam-Ordner nach.",
+      rateLimit: rateLimitInfo,
     });
   }
 

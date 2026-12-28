@@ -2,7 +2,7 @@
 <html lang="de">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#14244f" />
     <meta name="description" content="Private Feier mit Camping und Disco in Bad Laer, 30. Juli bis 1. August 2027." />
     <title>Seeten-Festival, 30. Juli bis 1. August 2027</title>
@@ -17,26 +17,50 @@
       <nav aria-label="Hauptnavigation">
         <a class="nav-link" href="#ort">Ort</a>
         <a class="nav-link" href="#schlafen">Schlafen</a>
-        <a class="btn btn-yellow btn-small" href="/anmeldung">Anmelden</a>
+        <a class="btn btn-yellow btn-small" href="/anmeldung" data-registration-cta>Zu- oder absagen</a>
       </nav>
     </header>
 
     <main id="main">
       <section class="hero wrap" aria-labelledby="hero-title">
-        <div class="hero-head">
-          <h1 id="hero-title">Seeten<br />Festival</h1>
-          <div class="hero-side">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <p class="hero-kicker">Private Feier · Bad Laer</p>
+            <h1 id="hero-title"><span>Seeten</span><span>Festival</span></h1>
             <p class="hero-date" id="event-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</p>
             <div class="rich-copy hero-claim" id="hero-claim">Ein Wochenende in und vor der Halle. Zelt aufbauen, Musik an, bleiben.</div>
-            <a class="btn btn-yellow" href="/anmeldung">Jetzt zu- oder absagen</a>
+            <div class="hero-actions">
+              <a class="btn btn-yellow btn-hero" href="/anmeldung" data-registration-cta>Zu- oder absagen</a>
+              <a class="btn btn-outline btn-hero" href="#programm">So geht’s</a>
+            </div>
             <p class="hero-status" id="registration-status" hidden></p>
           </div>
+          <div class="hero-visual">
+            <div class="hero-art-frame">
+              <img class="hero-art" src="/assets/halle-abend.webp" srcset="/assets/halle-abend-800.webp 800w, /assets/halle-abend.webp 1508w" sizes="(max-width: 900px) 100vw, 640px" width="1508" height="996" alt="Illustration: die Halle am Abend mit offenem Tor, Diskokugel, Lichterketten, Zelten und Wohnwagen" fetchpriority="high" decoding="async" />
+              <svg class="hero-garland" viewBox="0 0 640 70" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <path d="M0 18 Q 160 68 320 26 T 640 22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                <g fill="currentColor">
+                  <circle cx="80" cy="40" r="5" /><circle cx="160" cy="50" r="5" /><circle cx="240" cy="40" r="5" />
+                  <circle cx="320" cy="28" r="5" /><circle cx="400" cy="30" r="5" /><circle cx="480" cy="34" r="5" /><circle cx="560" cy="28" r="5" />
+                </g>
+              </svg>
+              <div class="hero-ticket" aria-hidden="true">
+                <span class="hero-ticket-date" id="hero-ticket-date">30.07.–01.08.2027</span>
+                <span class="hero-ticket-place" id="hero-ticket-place">Remseder Straße 21 · Bad Laer</span>
+              </div>
+            </div>
+          </div>
         </div>
-        <img class="hero-art" src="/assets/halle-abend.webp" srcset="/assets/halle-abend-800.webp 800w, /assets/halle-abend.webp 1508w" sizes="(max-width: 1180px) 100vw, 1180px" width="1508" height="996" alt="Illustration: die Halle am Abend mit offenem Tor, Diskokugel, Lichterketten, Zelten und Wohnwagen" fetchpriority="high" />
+        <div class="hero-stars" aria-hidden="true">
+          <svg viewBox="0 0 120 120" width="120" height="120" focusable="false"><path d="M60 4 68 48 112 60 68 72 60 116 52 72 8 60 52 48Z" fill="currentColor" /></svg>
+          <svg viewBox="0 0 120 120" width="56" height="56" focusable="false"><path d="M60 4 68 48 112 60 68 72 60 116 52 72 8 60 52 48Z" fill="currentColor" /></svg>
+        </div>
       </section>
 
-      <section id="ort" class="band wrap split-section" aria-labelledby="location-title">
-        <div>
+      <section id="ort" class="band wrap split-section reveal" aria-labelledby="location-title">
+        <div class="location-copy">
+          <p class="section-kicker">Wo gefeiert wird</p>
           <h2 id="location-title">Wir feiern im linken Teil der Halle</h2>
           <p id="hero-desc">Ein privates Wochenende unter Freunden. Gefeiert wird drinnen, der linke, nördliche Hallenteil ist unsere wetterfeste Party-Location.</p>
           <dl class="facts">
@@ -44,41 +68,86 @@
             <div><dt>Bereich</dt><dd id="event-location-detail">Linker Teil der Halle (nördlich) · Party-Location</dd></div>
           </dl>
         </div>
-        <div class="aerial-frame">
-          <img src="/assets/halle-luftbild.jpg" alt="Luftbild: der markierte linke, nördliche Teil der Halle an der Remseder Straße 21" width="1040" height="720" loading="lazy" />
-          <div class="aerial-highlight" aria-hidden="true"></div>
+        <div class="aerial-block">
+          <div class="aerial-frame">
+            <img src="/assets/halle-luftbild.jpg" alt="Luftbild: der markierte linke, nördliche Teil der Halle an der Remseder Straße 21" width="1040" height="720" loading="lazy" decoding="async" />
+            <div class="aerial-highlight" aria-hidden="true"></div>
+            <svg class="aerial-arrow" viewBox="0 0 70 70" aria-hidden="true" focusable="false">
+              <path d="M8 8 C 26 14, 42 28, 52 50" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" />
+              <path d="M40 44 L 54 54 L 58 38" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </div>
+          <p class="aerial-caption">Gelb markiert: der linke, nördliche Hallenteil. <a id="map-link" href="https://www.openstreetmap.org/search?query=Remseder%20Stra%C3%9Fe%2021%2C%2049196%20Bad%20Laer" target="_blank" rel="noopener noreferrer">Karte öffnen ↗</a></p>
         </div>
       </section>
 
-      <section id="schlafen" class="band band-ink" aria-labelledby="camping-title">
+      <section id="schlafen" class="band band-ink reveal" aria-labelledby="camping-title">
         <div class="wrap split-section">
           <div>
+            <p class="section-kicker">Übernachten</p>
             <h2 id="camping-title">Bleib über Nacht</h2>
             <div class="rich-copy" id="landing-camp-copy">Auf der Wiese ist Platz für Zelte, Camper und Wohnwagen, in der Halle gibt es Schlafplätze. Wer zu Hause schläft, kommt einfach so vorbei.</div>
           </div>
-          <ul class="sleep-list">
-            <li>Zelt</li><li>Camper oder Van</li><li>Wohnwagen</li><li>In der Halle</li><li>Zu Hause</li>
+          <ul class="sleep-grid">
+            <li class="sleep-card">
+              <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true" focusable="false"><path d="M4 38 24 10l20 28Z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" /><path d="M24 10v28M16 38l8-14 8 14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round" /></svg>
+              <span>Zelt</span>
+            </li>
+            <li class="sleep-card">
+              <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true" focusable="false"><rect x="5" y="16" width="38" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="3" /><path d="M11 16v-4h13v4M11 34v4M37 34v4M18 22h8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" /></svg>
+              <span>Camper oder Van</span>
+            </li>
+            <li class="sleep-card">
+              <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true" focusable="false"><path d="M4 30h40v8H4zM8 30l5-14h18l7 14M17 20h10v6H14z" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" /><circle cx="14" cy="39" r="3" fill="currentColor" /><circle cx="34" cy="39" r="3" fill="currentColor" /></svg>
+              <span>Wohnwagen</span>
+            </li>
+            <li class="sleep-card">
+              <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true" focusable="false"><path d="M6 40V18l18-10 18 10v22M6 24h36M18 40V30h12v10" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" /></svg>
+              <span>In der Halle</span>
+            </li>
+            <li class="sleep-card">
+              <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true" focusable="false"><path d="M7 23 24 8l17 15M12 21v18h24V21M20 39V29h8v10" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" /></svg>
+              <span>Zu Hause</span>
+            </li>
           </ul>
         </div>
       </section>
 
-      <section id="programm" class="band wrap" aria-labelledby="how-title">
+      <section id="programm" class="band wrap reveal" aria-labelledby="how-title">
+        <p class="section-kicker">So geht’s</p>
         <h2 id="how-title">Sag uns, ob du kommst</h2>
         <ol class="steps">
-          <li><h3>E-Mail eingeben</h3><p>Wir schicken dir einen Link und einen Code. Ein Passwort brauchst du nicht.</p></li>
-          <li><h3>Eintragen</h3><p>Erwachsene, Kinder, Schlafplatz und Essen. Dauert zwei Minuten.</p></li>
-          <li><h3>Später ändern</h3><p>Melde dich wieder an und pass deine Angaben an. Neuigkeiten kommen per Newsletter.</p></li>
+          <li>
+            <span class="step-number" aria-hidden="true">1</span>
+            <h3>E-Mail eingeben</h3>
+            <p>Wir schicken dir einen Link und einen Code. Ein Passwort brauchst du nicht.</p>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">2</span>
+            <h3>Eintragen</h3>
+            <p>Zuerst zu- oder absagen. Danach nur das, was für dich passt: Personen, Schlafplatz, Essen und Anreise.</p>
+          </li>
+          <li>
+            <span class="step-number" aria-hidden="true">3</span>
+            <h3>Später ändern</h3>
+            <p>Melde dich wieder an und passe deine Angaben an. Neuigkeiten kommen per Newsletter.</p>
+          </li>
         </ol>
-        <a class="btn btn-ink" href="/anmeldung">Zur Anmeldung</a>
+        <div class="steps-cta">
+          <a class="btn btn-ink btn-hero" href="/anmeldung" data-registration-cta>Zu- oder absagen</a>
+        </div>
         <div class="rich-copy event-note" id="event-note">Eine private Feier unter Freunden. Kein Eintritt, kein Ticketverkauf.</div>
       </section>
 
       <section id="photo-album-section" class="band wrap" hidden aria-labelledby="album-title">
+        <p class="section-kicker">Erinnerungen</p>
         <h2 id="album-title">Fotos</h2>
         <p>Unsere Bilder sammeln wir in einem gemeinsamen Album.</p>
         <a class="btn btn-ink" id="photo-album-link" target="_blank" rel="noopener noreferrer">Zum Fotoalbum</a>
       </section>
     </main>
+
+    <a class="mobile-cta" id="mobile-cta" href="/anmeldung" aria-hidden="true" tabindex="-1" hidden>Zu- oder absagen</a>
 
     <footer class="site-footer">
       <div class="footer-inner">

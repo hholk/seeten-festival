@@ -31,6 +31,18 @@ async function fetchJson(path) {
   return response.json();
 }
 
+let registrationOpen = true;
+let stickyCtaVisible = false;
+
+function updateMobileCta() {
+  const cta = $("#mobile-cta");
+  if (!cta) return;
+  const isMobile = window.matchMedia?.("(max-width: 760px)")?.matches;
+  const show = Boolean(isMobile && registrationOpen && stickyCtaVisible);
+  cta.hidden = !show;
+  document.body.classList.toggle("has-mobile-cta", show);
+}
+
 function applyEvent(event) {
   if (!event) return;
   setText("#hero-claim", event.claim);
@@ -39,11 +51,82 @@ function applyEvent(event) {
   setText("#event-location", event.location);
   setText("#event-location-detail", event.locationDetail);
   setText("#event-note", event.publicNote);
-  const status = $("#registration-status");
-  if (status && !event.registrationOpen) {
-    status.textContent = "Die Anmeldung ist gerade geschlossen.";
-    status.hidden = false;
+  if (event.dates) {
+    const compact = String(event.dates).replace(/^.*?(\d{1,2}\.\s*\w+).*?(\d{1,2}\.\s*\w+\s*\d{4}).*$/, "$1 – $2");
+    setText("#hero-ticket-date", compact.length <= 32 ? compact : event.dates);
   }
+  if (event.location) {
+    setText("#hero-ticket-place", String(event.location).replace(/,\s*\d{5}\s+/, " · "));
+    const mapLink = $("#map-link");
+    if (mapLink) {
+      mapLink.href = `https://www.openstreetmap.org/search?query=${encodeURIComponent(event.location)}`;
+    }
+  }
+  registrationOpen = event.registrationOpen !== false;
+  for (const cta of document.querySelectorAll("[data-registration-cta]")) {
+    if (registrationOpen) {
+      cta.classList.remove("is-disabled");
+      cta.removeAttribute("aria-disabled");
+      cta.removeAttribute("tabindex");
+    } else {
+      cta.classList.add("is-disabled");
+      cta.setAttribute("aria-disabled", "true");
+      cta.setAttribute("tabindex", "-1");
+      if (cta.classList.contains("btn")) cta.textContent = "Anmeldung geschlossen";
+    }
+  }
+  const status = $("#registration-status");
+  if (status) {
+    if (!registrationOpen) {
+      status.textContent = "Die Anmeldung ist gerade geschlossen. Schau später noch einmal vorbei.";
+      status.hidden = false;
+    } else {
+      status.hidden = true;
+    }
+  }
+  updateMobileCta();
+}
+
+function setupMobileCta() {
+  const primary = document.querySelector(".hero-actions [data-registration-cta]");
+  const cta = $("#mobile-cta");
+  if (!primary || !cta) return;
+  if (!("IntersectionObserver" in window)) {
+    stickyCtaVisible = true;
+    updateMobileCta();
+    return;
+  }
+  const observer = new IntersectionObserver(
+    (entries) => {
+      stickyCtaVisible = !entries[0]?.isIntersecting;
+      updateMobileCta();
+    },
+    { threshold: 0.01 },
+  );
+  observer.observe(primary);
+  window.addEventListener("resize", updateMobileCta, { passive: true });
+}
+
+function setupScrollReveal() {
+  const root = document.documentElement;
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+  if (reduce?.matches) return;
+  // Moderne Browser nutzen CSS scroll-driven animations; ältere bekommen einen
+  // einzelnen IntersectionObserver als Fallback. Ohne JS bleibt alles sichtbar.
+  if (window.CSS?.supports?.("animation-timeline: view()")) return;
+  if (!("IntersectionObserver" in window)) return;
+  root.classList.add("js-reveal");
+  const observer = new IntersectionObserver(
+    (entries, obs) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.classList.add("is-visible");
+        obs.unobserve(entry.target);
+      }
+    },
+    { rootMargin: "0px 0px -8% 0px", threshold: 0.05 },
+  );
+  for (const section of document.querySelectorAll(".reveal")) observer.observe(section);
 }
 
 function applyContent({ content, photoAlbum } = {}) {
@@ -64,4 +147,6 @@ async function loadPageData() {
   }
 }
 
+setupMobileCta();
+setupScrollReveal();
 loadPageData();

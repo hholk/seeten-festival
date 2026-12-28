@@ -69,7 +69,6 @@ async function guestLogin(page, base, sentEmails, email) {
   await page.waitForSelector("#login-form:not([hidden])");
   const mail = [...sentEmails].reverse().find((entry) => entry.to === email);
   assert.ok(mail?.code, `Code-Mail an ${email} fehlt`);
-  await page.locator('#login-form input[name="email"]').fill(email);
   await page.locator('#login-form input[name="code"]').fill(mail.code);
   await page.locator("#login-submit").click();
   await page.waitForSelector("#member-view:not([hidden])");
@@ -151,10 +150,10 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     await guestLogin(page, base, sentEmails, "gast-a@example.test");
     assert.equal(await page.locator("#registration-form select[name='arrivalPlan'] option").count(), 10);
     assert.equal(await page.locator("#registration-form select[name='departurePlan'] option").count(), 10);
+    await page.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await page.locator('#registration-form input[name="displayName"]').fill("Anna Beispiel");
     await page.locator('#registration-form select[name="adults"]').selectOption("2");
     await page.locator('#registration-form select[name="children"]').selectOption("1");
-    await page.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
     await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-30|morning");
     await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|afternoon");
     await page.screenshot({ path: join(screenshotDir, "seeten-a2-anmeldung-1280.png"), fullPage: true });
@@ -174,12 +173,14 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     assert.equal(await page.locator('#registration-form select[name="adults"]').inputValue(), "2");
     assert.equal(await page.locator('#registration-form select[name="children"]').inputValue(), "1");
 
-    // Ungültige Reihenfolge (gleicher Tag, Abreise vor Anreise) wird abgelehnt.
+    // Frühere Abreise wird im Abreise-Select deaktiviert und nicht still ersetzt.
     await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-31|afternoon");
-    await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-07-31|morning");
-    await page.locator("#registration-submit").click();
-    await page.waitForSelector("#registration-message:not([hidden])");
-    assert.match(await page.locator("#registration-message").textContent(), /Abreise muss nach der Anreise liegen/);
+    const morningDisabled = await page
+      .locator('#registration-form select[name="departurePlan"] option[value="2027-07-31|morning"]')
+      .isDisabled();
+    assert.equal(morningDisabled, true, "Frühere Abreise am selben Tag muss deaktiviert sein");
+    assert.equal(await page.locator('#registration-form select[name="departurePlan"]').inputValue(), "2027-08-01|afternoon");
+    await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-07-31|night");
     // Danach wieder gültig speichern und Parteigröße ändern.
     await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-30|morning");
     await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|afternoon");
@@ -194,7 +195,7 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     const mobileErrors = collectErrors(mobile);
     await guestLogin(mobile, base, sentEmails, "gast-b@example.test");
     await mobile.locator('#registration-form input[name="displayName"]').fill("Berta Mobil");
-    await mobile.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
+    await mobile.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await mobile.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-31|night");
     await mobile.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|night");
     const mobileDims = await mobile.evaluate(() => ({
@@ -245,8 +246,10 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     await adminPage.waitForSelector("#plan-content table");
     const planText = await adminPage.locator("#plan-panel").innerText();
     assert.match(planText, /Zugesagte Personen: 6/);
-    assert.match(planText, /mit klarer Zeitangabe: 4/);
-    assert.match(planText, /ohne\/unklare bzw\. bisherige Freitext-Angabe: 2/);
+    assert.match(planText, /vollständig geplant: 4/);
+    assert.match(planText, /nur ein Ende bekannt: 0/);
+    assert.match(planText, /ohne\/Alt-Freitext: 2/);
+    assert.match(planText, /Zeit nicht vollständig geklärt: 2/);
     assert.match(planText, /alle registrierten Personen \(inkl\. offen\/abgesagt\): 6/);
     assert.doesNotMatch(planText, /gast-a@example\.test|Anna Beispiel|Berta Mobil|Altgast/);
     const planTables = await adminPage.locator("#plan-content table").evaluateAll((tables) =>
@@ -260,7 +263,7 @@ test("Browser A2: strukturierte Anreise/Abreise, Legacy, Revision, Admin-Schätz
     // Abreisen: So Nachmittag 3, So Abend/Nacht 1.
     assert.match(planTables[1][2], /^So\., 01\.08\.\|0\|3\|1$/);
     // Mahlzeiten: Freitag Mittag sicher 3 (3–3), Sonntag Mittag 0 sicher + 3 möglich? (Gast A So Nachmittag: möglich 3; Gast B So Nacht: sicher 1 -> 1–4)
-    assert.match(planTables[2][0], /^Fr\., 30\.07\.\|\d+–\d+\|\d+–\d+\|\d+–\d+$/);
+    assert.match(planTables[2][0], /^Fr\., 30\.07\.\|\d+–\d+.*\|\d+–\d+.*\|\d+–\d+.*$/);
     await adminPage.locator("#plan-panel").scrollIntoViewIfNeeded();
     await adminPage.locator("#plan-panel").screenshot({ path: join(screenshotDir, "seeten-a2-admin-plan-1440.png") });
     await adminContext.close();
