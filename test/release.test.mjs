@@ -27,7 +27,7 @@ test("F: realistische Alt-DB (Schema 0002) migriert verlustfrei auf 0010 inkl. I
     );
     raw.prepare("INSERT INTO invitations (id, email, name, code_issued_at, created_by, created_at, updated_at, revoked_at) VALUES (?, ?, ?, ?, 'owner@example.test', ?, ?, ?)").run("inv-active", "gast@example.com", "Altgast", now, now, now, null);
     raw.prepare("INSERT INTO invitations (id, email, name, code_issued_at, created_by, created_at, updated_at, revoked_at) VALUES (?, ?, ?, ?, 'owner@example.test', ?, ?, ?)").run("inv-revoked", "weg@example.com", "Weg", now, now, now, now);
-    raw.prepare("INSERT INTO registrations (id, invitation_id, display_name, attendance, camping, food_preference, food_notes, guests_count, notes, privacy_accepted_at, created_at, updated_at) VALUES (?, ?, ?, 'zugesagt', 'halle', 'vegetarisch', 'keine Nüsse', 3, 'Altnotiz', ?, ?, ?)").run("reg-1", "inv-active", "Altgast", now, now, now);
+    raw.prepare("INSERT INTO registrations (id, invitation_id, display_name, attendance, camping, food_preference, food_notes, arrival, departure, guests_count, notes, privacy_accepted_at, created_at, updated_at) VALUES (?, ?, ?, 'zugesagt', 'halle', 'vegetarisch', 'keine Nüsse', 'Freitagabend', 'Sonntagmittag', 3, 'Altnotiz', ?, ?, ?)").run("reg-1", "inv-active", "Altgast", now, now, now);
     raw.prepare("INSERT INTO sessions (token_hash, invitation_id, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)").run("sess-hash", "inv-active", "2027-01-01T00:00:00.000Z", now, now);
     raw.prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)").run("code-1", "gast@example.com", "hash", "2027-01-01T00:00:00.000Z", now);
     raw.prepare("INSERT INTO rate_limits (bucket, attempts, reset_at) VALUES (?, 2, ?)").run("bucket-1", "2027-01-01T00:00:00.000Z");
@@ -37,7 +37,7 @@ test("F: realistische Alt-DB (Schema 0002) migriert verlustfrei auf 0010 inkl. I
     raw.close();
 
     const migrated = openSqliteD1(dbPath);
-    assert.equal(Number(migrated.sqlite.prepare("SELECT COUNT(*) AS n FROM local_migrations").get().n), 11);
+    assert.equal(Number(migrated.sqlite.prepare("SELECT COUNT(*) AS n FROM local_migrations").get().n), 12);
     assert.equal(migrated.sqlite.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
     assert.equal(migrated.sqlite.prepare("PRAGMA foreign_key_check").all().length, 0);
 
@@ -48,6 +48,11 @@ test("F: realistische Alt-DB (Schema 0002) migriert verlustfrei auf 0010 inkl. I
     assert.equal(Number(reg.children), 0);
     assert.equal(reg.camping, "halle");
     assert.equal(reg.food_preference, "vegetarisch");
+    assert.equal(reg.arrival, "Freitagabend", "Alt-Freitext bleibt erhalten");
+    assert.equal(reg.departure, "Sonntagmittag");
+    assert.equal(reg.arrival_day, "", "kein stilles Raten aus Alt-Freitext");
+    assert.equal(reg.arrival_slot, "");
+    assert.equal(Number(reg.revision), 1);
     const inv = migrated.sqlite.prepare("SELECT * FROM invitations WHERE id = 'inv-active'").get();
     assert.equal(inv.email, "gast@example.com");
     assert.equal(inv.newsletter, "on", "0003 Default-Opt-in erhält Bestand");

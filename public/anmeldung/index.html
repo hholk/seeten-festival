@@ -129,14 +129,28 @@
                 <span>Allergien / Essenswünsche</span>
                 <input name="foodNotes" type="text" maxlength="300" placeholder="z. B. laktosefrei, keine Nüsse …" />
               </label>
-              <label class="field">
-                <span>Anreise</span>
-                <input name="arrival" type="text" maxlength="40" placeholder="z. B. Freitagabend" />
-              </label>
-              <label class="field">
-                <span>Abreise</span>
-                <input name="departure" type="text" maxlength="40" placeholder="z. B. Sonntagmittag" />
-              </label>
+              <fieldset class="field field-wide plan-group">
+                <legend>Anreise</legend>
+                <label class="field">
+                  <span>Wann kommst du an?</span>
+                  <select name="arrivalPlan" id="arrival-plan">
+                    <option value="">Noch offen</option>
+                  </select>
+                </label>
+                <p class="hint">Grobe Einteilung: Vormittag bis 12 Uhr, Nachmittag 12–18 Uhr, Abend/Nacht ab 18 Uhr (bis 6 Uhr am Folgetag). Genaue Uhrzeiten sind Näherungswerte.</p>
+                <p class="hint plan-legacy" id="arrival-legacy" hidden></p>
+              </fieldset>
+              <fieldset class="field field-wide plan-group">
+                <legend>Abreise</legend>
+                <label class="field">
+                  <span>Wann fährst du ab?</span>
+                  <select name="departurePlan" id="departure-plan">
+                    <option value="">Noch offen</option>
+                  </select>
+                </label>
+                <p class="hint">Die Abreise muss nach der Anreise liegen. Beides kann auch „Noch offen“ bleiben.</p>
+                <p class="hint plan-legacy" id="departure-legacy" hidden></p>
+              </fieldset>
               <label class="field field-wide">
                 <span>Nachricht an uns <small>(optional)</small></span>
                 <textarea name="notes" maxlength="500" rows="3" placeholder="Salat, Getränke, Musikwunsch, Begleitung …"></textarea>

@@ -1,4 +1,5 @@
 import { normalizeEmail, sanitizeText } from "./web-security.mjs";
+import { normalizeDays, normalizeMealTimes } from "../public/anmeldung/arrival-plan.js";
 import {
   nowIso,
   runStatements,
@@ -50,6 +51,8 @@ export const DEFAULT_EVENT = {
   description:
     "Ein privates Wochenende unter Freunden. Gefeiert wird drinnen, der linke, nördliche Hallenteil ist unsere wetterfeste Party-Location.",
   dates: "Freitag, 30. Juli – Sonntag, 1. August 2027",
+  days: ["2027-07-30", "2027-07-31", "2027-08-01"],
+  mealTimes: { breakfast: "09:00", lunch: "13:00", dinner: "19:00" },
   location: "Remseder Straße 21, 49196 Bad Laer",
   locationDetail: "Linker Teil der Halle (nördlich) · Party-Location",
   registrationOpen: true,
@@ -82,6 +85,8 @@ export async function setSetting(db, key, value, nowMs = Date.now()) {
 export async function getEvent(db) {
   const stored = (await getSetting(db, "event", {})) || {};
   const merged = { ...DEFAULT_EVENT, ...stored };
+  merged.days = normalizeDays(stored.days) || [...DEFAULT_EVENT.days];
+  merged.mealTimes = normalizeMealTimes(stored.mealTimes) || { ...DEFAULT_EVENT.mealTimes };
   delete merged.price;
   delete merged.capacity;
   return merged;
@@ -101,6 +106,8 @@ export async function saveEvent(db, patch, nowMs = Date.now()) {
     dates: pick("dates", 120),
     location: pick("location", 160),
     locationDetail: pick("locationDetail", 160),
+    days: normalizeDays(patch.days) || current.days,
+    mealTimes: normalizeMealTimes(patch.mealTimes) || current.mealTimes,
     registrationOpen: patch.registrationOpen === undefined ? current.registrationOpen : Boolean(patch.registrationOpen),
     invitationOnly: patch.invitationOnly === undefined ? current.invitationOnly : Boolean(patch.invitationOnly),
     publicNote: pick("publicNote", 300),
@@ -309,6 +316,7 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
   const allowedAttendance = new Set(["noch_offen", "zugesagt", "abgesagt"]);
   const allowedCamping = new Set(["noch_offen", "zelt", "camper", "wohnwagen", "halle", "ohne"]);
   const allowedFood = new Set(["noch_offen", "alles", "vegetarisch", "vegan", "sonstiges"]);
+  const existing = await getRegistrationByInvitation(db, invitationId);
 
   const attendance = allowedAttendance.has(patch.attendance) ? patch.attendance : "noch_offen";
   const camping = allowedCamping.has(patch.camping) ? patch.camping : "noch_offen";
@@ -317,14 +325,26 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
   const adults = clampInt(patch.adults ?? patch.guests_count ?? 1, 1, 10);
   const children = clampInt(patch.children ?? 0, 0, 10);
   const now = nowIso(nowMs);
+  const keep = (value, fallback) =>
+    value === undefined ? sanitizeText(fallback, 40) : sanitizeText(value, 40);
+  const keepPlan = (value, fallback) => (value === undefined ? String(fallback || "") : String(value || ""));
 
-  await db
+  const expectedRevision =
+    patch.expectedRevision === undefined || patch.expectedRevision === null
+      ? Number(existing?.revision || 1)
+      : Number(patch.expectedRevision);
+  if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
+    return { ok: false, conflict: false, error: "Ungültige Revision." };
+  }
+
+  const result = await db
     .prepare(
       `UPDATE registrations
        SET display_name = ?, attendance = ?, camping = ?, food_preference = ?, food_notes = ?,
-           arrival = ?, departure = ?, guests_count = ?, adults = ?, children = ?, notes = ?,
-           privacy_accepted_at = COALESCE(privacy_accepted_at, ?), updated_at = ?
-       WHERE invitation_id = ?`,
+           arrival = ?, departure = ?, arrival_day = ?, arrival_slot = ?, departure_day = ?, departure_slot = ?,
+           guests_count = ?, adults = ?, children = ?, notes = ?,
+           privacy_accepted_at = COALESCE(privacy_accepted_at, ?), updated_at = ?, revision = revision + 1
+       WHERE invitation_id = ? AND revision = ?`,
     )
     .bind(
       sanitizeText(patch.display_name, 80),
@@ -332,8 +352,12 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
       camping,
       foodPreference,
       sanitizeText(patch.food_notes, 300),
-      sanitizeText(patch.arrival, 40),
-      sanitizeText(patch.departure, 40),
+      keep(patch.arrival, existing?.arrival || ""),
+      keep(patch.departure, existing?.departure || ""),
+      keepPlan(patch.arrival_day, existing?.arrival_day),
+      keepPlan(patch.arrival_slot, existing?.arrival_slot),
+      keepPlan(patch.departure_day, existing?.departure_day),
+      keepPlan(patch.departure_slot, existing?.departure_slot),
       adults + children,
       adults,
       children,
@@ -341,9 +365,18 @@ export async function saveRegistration(db, invitationId, patch, nowMs = Date.now
       patch.privacyAccepted === true ? now : null,
       now,
       invitationId,
+      expectedRevision,
     )
     .run();
-  return getRegistrationByInvitation(db, invitationId);
+  if (Number(result?.meta?.changes || 0) !== 1) {
+    return {
+      ok: false,
+      conflict: true,
+      error: "Deine Angaben wurden zwischenzeitlich geändert. Bitte neu laden.",
+      registration: await getRegistrationByInvitation(db, invitationId),
+    };
+  }
+  return { ok: true, conflict: false, registration: await getRegistrationByInvitation(db, invitationId) };
 }
 
 export async function createSession(db, tokenHash, invitationId, expiresAt, nowMs = Date.now()) {
@@ -534,7 +567,8 @@ export async function listAnswers(db) {
     .prepare(
       `SELECT i.id AS invitation_id, i.email, i.name AS invitation_name, i.revoked_at, i.last_login_at,
               r.id AS registration_id, r.display_name, r.attendance, r.camping, r.food_preference,
-              r.food_notes, r.arrival, r.departure, r.guests_count, r.adults, r.children, r.notes, r.privacy_accepted_at,
+              r.food_notes, r.arrival, r.departure, r.arrival_day, r.arrival_slot, r.departure_day, r.departure_slot,
+              r.revision, r.guests_count, r.adults, r.children, r.notes, r.privacy_accepted_at,
               r.created_at AS registration_created_at, r.updated_at AS registration_updated_at
        FROM invitations i
        LEFT JOIN registrations r ON r.invitation_id = i.id
@@ -555,6 +589,11 @@ export async function listAnswers(db) {
     foodNotes: row.food_notes || "",
     arrival: row.arrival || "",
     departure: row.departure || "",
+    arrivalDay: row.arrival_day || "",
+    arrivalSlot: row.arrival_slot || "",
+    departureDay: row.departure_day || "",
+    departureSlot: row.departure_slot || "",
+    revision: Number(row.revision || 1),
     guestsCount: Number(row.guests_count || 1),
     adults: Number(row.adults || 1),
     children: Number(row.children || 0),
@@ -563,6 +602,20 @@ export async function listAnswers(db) {
     createdAt: row.registration_created_at || null,
     updatedAt: row.registration_updated_at || null,
   }));
+}
+
+// Nur aggregierte Auswertung: keine E-Mails/Namen für die Anreise-/Mahlzeitenplanung.
+export async function listPlanRegistrations(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT r.attendance, r.guests_count, r.adults, r.children,
+              r.arrival_day, r.arrival_slot, r.departure_day, r.departure_slot, r.arrival, r.departure
+       FROM registrations r
+       JOIN invitations i ON i.id = r.invitation_id
+       WHERE i.revoked_at IS NULL`,
+    )
+    .all();
+  return results || [];
 }
 
 export const TODO_PRIORITIES = ["low", "medium", "high", "urgent"];

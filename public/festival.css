@@ -218,3 +218,9 @@ th { color: var(--muted); font-size: .8rem; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: .01ms !important; }
 }
+
+/* Strukturierte Anreise/Abreise (Etappe A2) */
+.plan-group { margin: 0; padding: 0; border: 0; min-width: 0; }
+.plan-group legend { margin-bottom: 6px; padding: 0; font-size: .9rem; font-weight: 700; color: var(--ink, inherit); }
+.plan-group .field { margin-top: 6px; }
+.plan-legacy { margin-top: 6px; font-style: italic; }

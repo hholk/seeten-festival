@@ -1081,7 +1081,7 @@ test("Migration 0004 erhält bestehende Todo-Karten und entfernt den Status-CHEC
     // Erneutes Öffnen führt 0004 nicht noch einmal aus.
     const again = openSqliteD1(dbPath);
     assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM todos").get().count), 3);
-    assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM local_migrations").get().count), 11);
+    assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM local_migrations").get().count), 12);
     const revision = again.sqlite.prepare("SELECT revision FROM todos LIMIT 1").get();
     assert.equal(Number(revision.revision), 1);
     again.close();

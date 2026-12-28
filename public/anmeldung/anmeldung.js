@@ -1,4 +1,12 @@
 import { createApiClient } from "../api-client.js";
+import {
+  ARRIVAL_SLOTS,
+  dayLabel,
+  decodePlanValue,
+  encodePlanValue,
+  normalizePlanInput,
+  slotLabel,
+} from "./arrival-plan.js";
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const api = createApiClient();
@@ -31,6 +39,53 @@ function show(view) {
 function setText(selector, value, fallback = "Noch offen") {
   const element = $(selector);
   if (element) element.textContent = value || fallback;
+}
+
+function fillPlanSelect(select, days, day, slot) {
+  if (!select) return;
+  select.replaceChildren();
+  const open = document.createElement("option");
+  open.value = "";
+  open.textContent = "Noch offen";
+  select.append(open);
+  for (const date of days || []) {
+    const group = document.createElement("optgroup");
+    group.label = dayLabel(date);
+    for (const entry of ARRIVAL_SLOTS) {
+      const option = document.createElement("option");
+      option.value = encodePlanValue(date, entry.key);
+      option.textContent = `${dayLabel(date)} · ${entry.label} (${entry.hint})`;
+      group.append(option);
+    }
+    select.append(group);
+  }
+  select.value = encodePlanValue(day, slot);
+  if (select.value !== encodePlanValue(day, slot)) select.value = "";
+}
+
+function renderLegacyNote(selector, label, text) {
+  const element = $(selector);
+  if (!element) return;
+  if (text && String(text).trim()) {
+    element.textContent = `Bisherige Angabe zur ${label}: „${String(text).trim()}“`;
+    element.hidden = false;
+  } else {
+    element.textContent = "";
+    element.hidden = true;
+  }
+}
+
+function planSummary(registration, label) {
+  if (label === "Anreise") {
+    if (registration.arrival_day && registration.arrival_slot) {
+      return `${dayLabel(registration.arrival_day)} · ${slotLabel(registration.arrival_slot)}`;
+    }
+    return registration.arrival ? `${registration.arrival} (bisherige Angabe, nicht eingeordnet)` : "Noch offen";
+  }
+  if (registration.departure_day && registration.departure_slot) {
+    return `${dayLabel(registration.departure_day)} · ${slotLabel(registration.departure_slot)}`;
+  }
+  return registration.departure ? `${registration.departure} (bisherige Angabe, nicht eingeordnet)` : "Noch offen";
 }
 
 function renderMember(data) {
@@ -66,8 +121,11 @@ function renderMember(data) {
   registrationForm.elements.camping.value = registration.camping || "noch_offen";
   registrationForm.elements.foodPreference.value = registration.food_preference || "noch_offen";
   registrationForm.elements.foodNotes.value = registration.food_notes || "";
-  registrationForm.elements.arrival.value = registration.arrival || "";
-  registrationForm.elements.departure.value = registration.departure || "";
+  const planDays = Array.isArray(festival.days) ? festival.days : [];
+  fillPlanSelect($("#arrival-plan"), planDays, registration.arrival_day, registration.arrival_slot);
+  fillPlanSelect($("#departure-plan"), planDays, registration.departure_day, registration.departure_slot);
+  renderLegacyNote("#arrival-legacy", "Anreise", registration.arrival);
+  renderLegacyNote("#departure-legacy", "Abreise", registration.departure);
   registrationForm.elements.notes.value = registration.notes || "";
 
   const accepted = Boolean(registration.privacy_accepted_at);
@@ -102,6 +160,8 @@ function showSummary(visible) {
       ["Personen", `${registration.adults} ${registration.adults === 1 ? "Erwachsener" : "Erwachsene"}, ${children} ${children === 1 ? "Kind" : "Kinder"}`],
       ["Schlafen", selectedLabel("camping")],
       ["Essen", [selectedLabel("foodPreference"), registration.food_notes].filter(Boolean).join(", ")],
+      ["Anreise", planSummary(registration, "Anreise")],
+      ["Abreise", planSummary(registration, "Abreise")],
     );
   }
   rows.push(["Newsletter", currentMember.newsletter ? "abonniert" : "abbestellt"]);
@@ -288,6 +348,24 @@ registrationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   if (registrationPending) return;
   registrationMessage.hidden = true;
+  const arrivalPlan = decodePlanValue($("#arrival-plan")?.value || "");
+  const departurePlan = decodePlanValue($("#departure-plan")?.value || "");
+  const planCheck = normalizePlanInput(
+    {
+      arrivalDay: arrivalPlan.day,
+      arrivalSlot: arrivalPlan.slot,
+      departureDay: departurePlan.day,
+      departureSlot: departurePlan.slot,
+    },
+    currentMember?.festival?.days || [],
+  );
+  if (!planCheck.ok) {
+    registrationMessage.textContent = planCheck.error;
+    registrationMessage.className = "alert alert-error";
+    registrationMessage.hidden = false;
+    return;
+  }
+  const previous = currentMember?.registration || {};
   const payload = {
     displayName: registrationForm.elements.displayName.value.trim(),
     adults: Number(registrationForm.elements.adults.value),
@@ -297,8 +375,13 @@ registrationForm.addEventListener("submit", async (event) => {
     camping: registrationForm.elements.camping.value,
     foodPreference: registrationForm.elements.foodPreference.value,
     foodNotes: registrationForm.elements.foodNotes.value.trim(),
-    arrival: registrationForm.elements.arrival.value.trim(),
-    departure: registrationForm.elements.departure.value.trim(),
+    arrival: previous.arrival || "",
+    departure: previous.departure || "",
+    arrivalDay: arrivalPlan.day,
+    arrivalSlot: arrivalPlan.slot,
+    departureDay: departurePlan.day,
+    departureSlot: departurePlan.slot,
+    expectedRevision: previous.revision,
     notes: registrationForm.elements.notes.value.trim(),
     privacyAccepted: registrationForm.elements.privacyAccepted.checked,
   };
@@ -323,6 +406,17 @@ registrationForm.addEventListener("submit", async (event) => {
       loginForm.hidden = false;
       loginError.textContent = "Deine Sitzung ist abgelaufen. Bitte erneut anmelden.";
       loginError.hidden = false;
+    } else if (error.status === 409) {
+      try {
+        const fresh = await api("/api/me");
+        renderMember(fresh);
+        showSummary(false);
+      } catch {
+        // Ursprüngliche Fehlermeldung bleibt sichtbar.
+      }
+      registrationMessage.textContent = error.message || "Deine Angaben wurden zwischenzeitlich geändert. Bitte prüfen und erneut speichern.";
+      registrationMessage.className = "alert alert-error";
+      registrationMessage.hidden = false;
     } else {
       registrationMessage.textContent = error.message;
       registrationMessage.className = "alert alert-error";

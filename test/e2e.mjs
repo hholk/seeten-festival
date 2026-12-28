@@ -130,8 +130,8 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await page.locator('#registration-form select[name="camping"]').selectOption("halle");
     await page.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
     await page.locator('#registration-form input[name="foodNotes"]').fill("keine Nüsse");
-    await page.locator('#registration-form input[name="arrival"]').fill("Donnerstag");
-    await page.locator('#registration-form input[name="departure"]').fill("Sonntag");
+    await page.locator('#registration-form select[name="arrivalPlan"]').selectOption("2027-07-30|afternoon");
+    await page.locator('#registration-form select[name="departurePlan"]').selectOption("2027-08-01|morning");
     await page.locator('#registration-form input[name="privacyAccepted"]').check();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");

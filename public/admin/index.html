@@ -103,6 +103,13 @@
 
         <section class="admin-pane" id="pane-overview">
           <div class="kpis" id="stats-grid"></div>
+          <div class="panel plan-panel" id="plan-panel" aria-labelledby="plan-title">
+            <div class="panel-head">
+              <h2 id="plan-title">Anreise, Abreise &amp; Mahlzeiten</h2>
+              <span class="panel-meta" id="plan-meta"></span>
+            </div>
+            <div id="plan-content"></div>
+          </div>
           <div class="cards cards-main">
             <div class="panel">
               <div class="panel-head">
@@ -227,6 +234,22 @@
                   <span>Termin</span>
                   <input name="dates" type="text" maxlength="120" placeholder="Freitag, 30. Juli – Sonntag, 1. August 2027" />
                 </label>
+                <div class="field field-wide">
+                  <span>Festivaltage (genau 3 Tage, aufsteigend)</span>
+                  <div class="plan-days-row">
+                    <input name="day1" type="date" aria-label="Festivaltag 1" />
+                    <input name="day2" type="date" aria-label="Festivaltag 2" />
+                    <input name="day3" type="date" aria-label="Festivaltag 3" />
+                  </div>
+                </div>
+                <div class="field field-wide">
+                  <span>Mahlzeiten (Näherungswerte für die Schätzung)</span>
+                  <div class="plan-days-row">
+                    <label class="field"><span>Frühstück</span><input name="mealBreakfast" type="time" /></label>
+                    <label class="field"><span>Mittagessen</span><input name="mealLunch" type="time" /></label>
+                    <label class="field"><span>Abendessen</span><input name="mealDinner" type="time" /></label>
+                  </div>
+                </div>
                 <label class="field">
                   <span>Ort</span>
                   <input name="location" type="text" maxlength="160" placeholder="Remseder Straße 21, 49196 Bad Laer" />
