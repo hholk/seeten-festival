@@ -209,6 +209,41 @@ function etagMatches(request, etag) {
 
 const PUBLIC_CACHE_HEADERS = { "Cache-Control": "public, max-age=0, must-revalidate" };
 
+const PUBLIC_REPRESENTATION_VERSION = "v2";
+
+async function publicEtag(secret, { variant, revision, mailReady = false }) {
+  const material = `${PUBLIC_REPRESENTATION_VERSION}|${variant}|${revision}|${mailReady ? 1 : 0}`;
+  return `"${await hmacHex(material, secret)}"`;
+}
+
+// Liest Daten und Revision konsistent: Revision vorher/nachher vergleichen;
+// bei paralleler Änderung bounded neu laden. null = kein konsistenter Snapshot.
+async function loadConsistentPublic(db, loadFn, startRevision = null, maxAttempts = 3) {
+  let revision = startRevision ?? (await getPublicRevision(db));
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const data = await loadFn();
+    const after = await getPublicRevision(db);
+    if (after === revision) return { revision, data };
+    revision = after;
+  }
+  return null;
+}
+
+async function publicJsonResponse(db, request, sessionSecret, { variant, mailReady = false, loadFn }) {
+  let revision = await getPublicRevision(db);
+  const precheckEtag = await publicEtag(sessionSecret, { variant, revision, mailReady });
+  if (etagMatches(request, precheckEtag)) {
+    return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: precheckEtag }) });
+  }
+  const snapshot = await loadConsistentPublic(db, loadFn, revision);
+  if (!snapshot) {
+    // Kein konsistenter Snapshot: niemals falschen Validator/Response liefern.
+    return jsonResponse(503, { error: "Öffentliche Daten werden gerade aktualisiert. Bitte erneut versuchen." });
+  }
+  const etag = await publicEtag(sessionSecret, { variant, revision: snapshot.revision, mailReady });
+  return jsonResponse(200, snapshot.data, { ...PUBLIC_CACHE_HEADERS, ETag: etag });
+}
+
 let lastMaintenanceMs = 0;
 
 function jsonResponse(status, payload, extraHeaders = {}) {
@@ -397,58 +432,49 @@ export async function handleApiRequest(request, env, options = {}) {
   }
 
   if (method === "GET" && pathname === "/api/event") {
-    const event = await getEvent(db);
     const mailReady = getMailProvider(env) !== "none";
-    const etag = `"${await hmacHex(`${await getPublicRevision(db)}|${mailReady ? 1 : 0}`, sessionSecret)}"`;
-    if (etagMatches(request, etag)) {
-      return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: etag }) });
-    }
-    return jsonResponse(200, { event: publicEvent(event), mailReady }, { ...PUBLIC_CACHE_HEADERS, ETag: etag });
+    return publicJsonResponse(db, request, sessionSecret, {
+      variant: "event",
+      mailReady,
+      loadFn: async () => ({ event: publicEvent(await getEvent(db)), mailReady }),
+    });
   }
 
   if (method === "GET" && pathname === "/api/content") {
-    const etag = `"${await hmacHex(`content|${await getPublicRevision(db)}`, sessionSecret)}"`;
-    if (etagMatches(request, etag)) {
-      return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: etag }) });
-    }
-    const [rows, albumSetting, event] = await Promise.all([
-      getContentBlocks(db),
-      getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
-      getEvent(db),
-    ]);
-    return jsonResponse(
-      200,
-      {
-        content: publicContent(rows, event),
-        photoAlbum: publicPhotoAlbum(albumSetting),
+    return publicJsonResponse(db, request, sessionSecret, {
+      variant: "content",
+      loadFn: async () => {
+        const [rows, albumSetting, event] = await Promise.all([
+          getContentBlocks(db),
+          getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
+          getEvent(db),
+        ]);
+        return { content: publicContent(rows, event), photoAlbum: publicPhotoAlbum(albumSetting) };
       },
-      { ...PUBLIC_CACHE_HEADERS, ETag: etag },
-    );
+    });
   }
 
   // Gebündelte öffentliche Landing-Daten: eine Anfrage statt /api/event + /api/content,
   // ETag/304 vermeidet erneute Übertragung unveränderter Daten. Keine privaten Felder.
   if (method === "GET" && pathname === "/api/public") {
     const mailReady = getMailProvider(env) !== "none";
-    const etag = `"${await hmacHex(`public|${await getPublicRevision(db)}|${mailReady ? 1 : 0}`, sessionSecret)}"`;
-    if (etagMatches(request, etag)) {
-      return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: etag }) });
-    }
-    const [rows, albumSetting, event] = await Promise.all([
-      getContentBlocks(db),
-      getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
-      getEvent(db),
-    ]);
-    return jsonResponse(
-      200,
-      {
-        event: publicEvent(event),
-        mailReady,
-        content: publicContent(rows, event),
-        photoAlbum: publicPhotoAlbum(albumSetting),
+    return publicJsonResponse(db, request, sessionSecret, {
+      variant: "public",
+      mailReady,
+      loadFn: async () => {
+        const [rows, albumSetting, event] = await Promise.all([
+          getContentBlocks(db),
+          getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
+          getEvent(db),
+        ]);
+        return {
+          event: publicEvent(event),
+          mailReady,
+          content: publicContent(rows, event),
+          photoAlbum: publicPhotoAlbum(albumSetting),
+        };
       },
-      { ...PUBLIC_CACHE_HEADERS, ETag: etag },
-    );
+    });
   }
 
   const unsubscribeToken = (id) => hashSessionToken(`newsletter:${id}`, sessionSecret);

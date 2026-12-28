@@ -93,14 +93,14 @@ test("C1: /api/public liefert ETag, 304 bei unverändert, 200 bei Änderung – 
   }
 });
 
-test("C1: /api/public bündelt Landing-Daten in einer Anfrage (kalt 4, warm 1 DB-Query)", async () => {
+test("C1: /api/public bündelt Landing-Daten in einer Anfrage (kalt 5, warm 1 DB-Query)", async () => {
   const h = await makeHarness();
   try {
     const stats = instrument(h.server.appDb);
     const cold = await request(h.base, "/api/public", { origin: null });
     assert.equal(cold.status, 200);
     const coldQueries = stats.queries;
-    assert.ok(coldQueries <= 4, `kalt zu viele Queries: ${coldQueries}`);
+    assert.ok(coldQueries <= 5, `kalt zu viele Queries: ${coldQueries}`);
     stats.queries = 0;
     const warm = await request(h.base, "/api/public", {
       origin: null,
@@ -306,5 +306,127 @@ test("C4: Newsletter-Snapshot bleibt in D1-Parametergrenzen (Chunks à 20)", asy
     assert.ok(stats.queries - claimStats <= 6, "Claim bleibt bounded");
   } finally {
     db.close();
+  }
+});
+
+test("C1-Fix: monotone Trigger-Revision bei gleicher/backdatieter Zeit und Zeilenlöschung", async () => {
+  const { setSetting, getEvent, getPublicRevision } = await import("../src/d1-store.mjs");
+  const h = await makeHarness();
+  try {
+    const db = h.server.appDb;
+    const initial = await request(h.base, "/api/public", { origin: null });
+    assert.equal(initial.status, 200);
+    const event0 = await getEvent(db);
+    const fixedTime = Date.parse("2026-12-28T10:00:00.000Z");
+    const rev0 = await getPublicRevision(db);
+    await setSetting(db, "event", { ...event0, publicNote: "first" }, fixedTime);
+    const rev1 = await getPublicRevision(db);
+    assert.equal(Number(rev1), Number(rev0) + 1, "Mutation muss Revision atomar erhöhen");
+    const first = await request(h.base, "/api/public", { origin: null, headers: { "if-none-match": initial.headers.get("etag") } });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.event.publicNote, "first");
+
+    // Exakt gleiche Millisekunde, anderer Inhalt → neuer ETag, kein 304.
+    const event1 = await getEvent(db);
+    await setSetting(db, "event", { ...event1, publicNote: "second" }, fixedTime);
+    assert.equal(Number(await getPublicRevision(db)), Number(rev1) + 1);
+    const second = await request(h.base, "/api/public", { origin: null, headers: { "if-none-match": first.headers.get("etag") } });
+    assert.equal(second.status, 200);
+    assert.equal(second.data.event.publicNote, "second");
+    assert.notEqual(second.headers.get("etag"), first.headers.get("etag"));
+
+    // Backdatierte Uhrzeit darf den Validator nicht einfrieren.
+    const event2 = await getEvent(db);
+    await setSetting(db, "event", { ...event2, publicNote: "third" }, fixedTime - 86_400_000);
+    const third = await request(h.base, "/api/public", { origin: null, headers: { "if-none-match": second.headers.get("etag") } });
+    assert.equal(third.status, 200);
+    assert.equal(third.data.event.publicNote, "third");
+
+    // Löschen einer nicht-maximalen Content-Zeile erhöht die Revision ebenfalls.
+    db.sqlite
+      .prepare("INSERT INTO content_blocks (content_key, value_html, updated_by, updated_at) VALUES ('landing_camp', '<p>A</p>', 'x', '2026-01-01')")
+      .run();
+    db.sqlite
+      .prepare("INSERT INTO content_blocks (content_key, value_html, updated_by, updated_at) VALUES ('landing_hero', '<p>B</p>', 'x', '2026-01-02')")
+      .run();
+    const beforeDelete = await request(h.base, "/api/public", { origin: null });
+    db.sqlite.prepare("DELETE FROM content_blocks WHERE content_key = 'landing_camp'").run();
+    const afterDelete = await request(h.base, "/api/public", {
+      origin: null,
+      headers: { "if-none-match": beforeDelete.headers.get("etag") },
+    });
+    assert.equal(afterDelete.status, 200);
+    assert.notEqual(afterDelete.headers.get("etag"), beforeDelete.headers.get("etag"));
+
+    // Unbeteiligte Settings ändern die Public-Revision nicht.
+    const revBeforeUnrelated = await getPublicRevision(db);
+    await setSetting(db, "unrelated_debug_key", { x: 1 }, fixedTime);
+    assert.equal(await getPublicRevision(db), revBeforeUnrelated);
+
+    // O(1)-Singleton-Lesezugriff über Primärschlüssel.
+    const plan = db.sqlite.prepare("EXPLAIN QUERY PLAN SELECT revision FROM public_revision WHERE id = 1").all().map((r) => r.detail).join(" | ");
+    assert.match(plan, /public_revision/);
+    assert.match(plan, /INTEGER PRIMARY KEY|rowid/);
+  } finally {
+    await h.close();
+  }
+});
+
+test("C1-Fix: parallele Änderung während Response führt zu konsistentem Retry oder 503 ohne falschen ETag", async () => {
+  const { setSetting, getEvent } = await import("../src/d1-store.mjs");
+  const h = await makeHarness();
+  try {
+    const db = h.server.appDb;
+    const initial = await request(h.base, "/api/public", { origin: null });
+    const event0 = await getEvent(db);
+    const originalPrepare = db.prepare.bind(db);
+    let mutations = 0;
+    let mutateOnRead = 0;
+    db.prepare = (sql) => {
+      const stmt = originalPrepare(sql);
+      if (!sql.includes("FROM content_blocks")) return stmt;
+      const afterRead = async (result) => {
+        if (mutateOnRead !== 0) {
+          if (mutateOnRead > 0) mutateOnRead -= 1;
+          mutations += 1;
+          await setSetting(db, "event", { ...event0, publicNote: `race-${mutations}` }, Date.now());
+        }
+        return result;
+      };
+      return {
+        bind: (...params) => {
+          const bound = stmt.bind(...params);
+          return {
+            first: async () => afterRead(await bound.first()),
+            run: () => bound.run(),
+            all: async () => afterRead(await bound.all()),
+          };
+        },
+        first: async () => afterRead(await stmt.first()),
+        run: () => stmt.run(),
+        all: async () => afterRead(await stmt.all()),
+      };
+    };
+
+    // Einmalige parallele Änderung während des Ladens → bounded Retry, konsistenter 200 + ETag.
+    mutateOnRead = 1;
+    const raced = await request(h.base, "/api/public", { origin: null });
+    assert.equal(raced.status, 200);
+    assert.equal(raced.data.event.publicNote, "race-1");
+    assert.notEqual(raced.headers.get("etag"), initial.headers.get("etag"));
+    const confirm = await request(h.base, "/api/public", {
+      origin: null,
+      headers: { "if-none-match": raced.headers.get("etag") },
+    });
+    assert.equal(confirm.status, 304);
+
+    // Dauerhafte Änderung während jeder Lesung → 503 no-store, kein ETag.
+    mutateOnRead = -1;
+    const unstable = await request(h.base, "/api/public", { origin: null });
+    assert.equal(unstable.status, 503);
+    assert.match(unstable.headers.get("cache-control"), /no-store/);
+    assert.equal(unstable.headers.get("etag"), null);
+  } finally {
+    await h.close();
   }
 });

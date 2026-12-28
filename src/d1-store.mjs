@@ -402,14 +402,8 @@ export async function rateLimitHit(db, bucket, limit, windowMs, nowMs = Date.now
 }
 
 export async function getPublicRevision(db) {
-  const row = await db
-    .prepare(
-      `SELECT
-         (SELECT COALESCE(MAX(updated_at), '') FROM settings WHERE key IN ('event', 'photo_album')) AS settings_rev,
-         (SELECT COALESCE(MAX(updated_at), '') FROM content_blocks) AS content_rev`,
-    )
-    .first();
-  return `${row?.settings_rev || ""}|${row?.content_rev || ""}`;
+  const row = await db.prepare("SELECT revision FROM public_revision WHERE id = 1").first();
+  return String(row?.revision ?? 0);
 }
 
 export async function logAudit(db, actor, action, target = null, nowMs = Date.now()) {
