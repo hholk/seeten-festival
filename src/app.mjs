@@ -69,6 +69,7 @@ import {
   rotateInvitationCode,
   saveContentBlocks,
   saveEvent,
+  saveEventCas,
   saveRegistration,
   setSetting,
   touchInvitationLogin,
@@ -1449,9 +1450,12 @@ export async function handleApiRequest(request, env, options = {}) {
       if (parsed.body.mealTimes !== undefined && !normalizeMealTimes(parsed.body.mealTimes)) {
         return jsonResponse(400, { error: "Mahlzeiten müssen als Uhrzeit HH:MM angegeben werden." });
       }
-      const event = await saveEvent(db, parsed.body, nowMs);
+      const saved = await saveEventCas(db, parsed.body, nowMs);
+      if (!saved.ok) {
+        return jsonResponse(409, { error: saved.error, conflict: true, event: saved.current });
+      }
       await logAudit(db, actor, "event_updated", "event", nowMs);
-      return jsonResponse(200, { ok: true, event });
+      return jsonResponse(200, { ok: true, event: saved.event });
     }
 
     if (method === "GET" && pathname === "/admin/api/admins") {

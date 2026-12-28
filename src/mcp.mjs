@@ -739,6 +739,99 @@ async function adminVerifyCode(request, env, { baseUrl, options }) {
   return htmlResponse(codeEntryPage({ email, returnTo, baseUrl, error: "Code ungültig oder abgelaufen. Bitte neuen Code anfordern." }), 400);
 }
 
+const OAUTH_RATE_RULES = {
+  "/oauth/register": {
+    methods: ["POST"],
+    ipLimit: 10,
+    ipWindowMs: 10 * 60 * 1000,
+    globalLimit: 500,
+    globalWindowMs: 15 * 60 * 1000,
+    bucket: "register",
+  },
+  "/oauth/token": {
+    methods: ["POST"],
+    ipLimit: 60,
+    ipWindowMs: 5 * 60 * 1000,
+    globalLimit: 3000,
+    globalWindowMs: 5 * 60 * 1000,
+    bucket: "token",
+  },
+  "/authorize": {
+    methods: ["GET", "POST"],
+    ipLimit: 30,
+    ipWindowMs: 5 * 60 * 1000,
+    globalLimit: 2000,
+    globalWindowMs: 5 * 60 * 1000,
+    bucket: "authorize",
+  },
+};
+
+function oauthRateLimitResponse(pathname, status, message, retryAfter) {
+  const headers = retryAfter ? { "Retry-After": String(retryAfter) } : {};
+  if (pathname === "/authorize" || pathname.startsWith("/oauth/admin/")) {
+    return htmlResponse(
+      errorPage(message, { title: status === 429 ? "Zu viele Anfragen" : "Dienst nicht verfügbar" }),
+      status,
+      headers,
+    );
+  }
+  return jsonResponse(
+    status,
+    {
+      error: "temporarily_unavailable",
+      error_description: message,
+      ...(retryAfter ? { retryAfterSeconds: retryAfter } : {}),
+    },
+    headers,
+  );
+}
+
+// Öffentliche OAuth-Endpunkte sind anonym erreichbar. Pro IP + fester Route und
+// zusätzlich global (feste Buckets, kurze Fenster, bestehende D1-Cleanup-/Rate-
+// Limit-Infrastruktur) werden Anfragen begrenzt; bei Speicherausfall fail closed.
+async function enforceOAuthRateLimit(request, env, pathname, options = {}) {
+  const rule = OAUTH_RATE_RULES[pathname];
+  if (!rule) return null;
+  const method = request.method.toUpperCase();
+  if (!rule.methods.includes(method)) return null;
+  const nowMs = options?.now ? options.now() : Date.now();
+  const ip = clientIp(request, env.TRUST_PROXY === "true");
+  try {
+    const ipResult = await rateLimitHit(
+      env.DB,
+      `rl-mcp:${rule.bucket}:ip:${ip}`,
+      rule.ipLimit,
+      rule.ipWindowMs,
+      nowMs,
+    );
+    const globalResult = await rateLimitHit(
+      env.DB,
+      `rl-mcp:${rule.bucket}:global`,
+      rule.globalLimit,
+      rule.globalWindowMs,
+      nowMs,
+    );
+    if (!ipResult.allowed || !globalResult.allowed) {
+      const retryAfter = Math.max(1, ipResult.allowed ? 0 : ipResult.retryAfter, globalResult.allowed ? 0 : globalResult.retryAfter);
+      return oauthRateLimitResponse(
+        pathname,
+        429,
+        "Zu viele Anfragen. Bitte warte kurz und versuche es erneut.",
+        retryAfter,
+      );
+    }
+    return null;
+  } catch (error) {
+    if (!(error instanceof RateLimitUnavailableError)) throw error;
+    return oauthRateLimitResponse(
+      pathname,
+      503,
+      "Der Anmeldedienst ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut.",
+      0,
+    );
+  }
+}
+
 export async function handleMcpRoute(request, env, ctx = {}, options = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname;
@@ -756,6 +849,8 @@ export async function handleMcpRoute(request, env, ctx = {}, options = {}) {
     }
     return htmlResponse(errorPage("Der KI-/MCP-Zugang ist in dieser Umgebung noch nicht aktiviert.", { title: "Noch nicht aktiviert" }), 503);
   }
+  const limited = await enforceOAuthRateLimit(request, env, pathname, options);
+  if (limited) return limited;
   const preflight = await preflightMcpRequest(request);
   if (!preflight.ok) return preflight.response;
   const baseUrl = mcpBaseUrl(env, request.url);

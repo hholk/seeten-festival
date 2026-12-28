@@ -82,21 +82,32 @@ export async function setSetting(db, key, value, nowMs = Date.now()) {
     .run();
 }
 
-export async function getEvent(db) {
-  const stored = (await getSetting(db, "event", {})) || {};
-  const merged = { ...DEFAULT_EVENT, ...stored };
-  merged.days = normalizeDays(stored.days) || [...DEFAULT_EVENT.days];
-  merged.mealTimes = normalizeMealTimes(stored.mealTimes) || { ...DEFAULT_EVENT.mealTimes };
+function normalizeEventStored(stored) {
+  const record = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  const merged = { ...DEFAULT_EVENT, ...record };
+  merged.days = normalizeDays(record.days) || [...DEFAULT_EVENT.days];
+  merged.mealTimes = normalizeMealTimes(record.mealTimes) || { ...DEFAULT_EVENT.mealTimes };
   delete merged.price;
   delete merged.capacity;
   delete merged.revision;
-  return merged;
+  const rawRevision = Number(record.revision);
+  const revision = Number.isSafeInteger(rawRevision) && rawRevision >= 1 ? rawRevision : 1;
+  return { event: merged, revision };
+}
+
+// Liest Event-Inhalt und Revision aus genau derselben settings-Zeile (ein Snapshot).
+async function readEventSnapshot(db) {
+  const stored = (await getSetting(db, "event", null)) ?? {};
+  const { event, revision } = normalizeEventStored(stored);
+  return { event, revision, exists: stored !== null && stored !== undefined && Object.keys(stored).length > 0 };
+}
+
+export async function getEvent(db) {
+  return (await readEventSnapshot(db)).event;
 }
 
 export async function getEventRevision(db) {
-  const stored = (await getSetting(db, "event", {})) || {};
-  const revision = Number(stored.revision);
-  return Number.isSafeInteger(revision) && revision >= 1 ? revision : 1;
+  return (await readEventSnapshot(db)).revision;
 }
 
 function buildNextEvent(current, patch) {
@@ -122,12 +133,18 @@ function buildNextEvent(current, patch) {
   };
 }
 
-export async function saveEvent(db, patch, nowMs = Date.now()) {
-  const current = await getEvent(db);
-  const next = buildNextEvent(current, patch);
-  const revision = (await getEventRevision(db)) + 1;
-  await setSetting(db, "event", { ...next, revision }, nowMs);
-  return next;
+async function writeEventCas(db, nextEvent, nextRevision, expectedRevision, nowMs) {
+  const result = await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at)
+       SELECT 'event', ?, ?
+       WHERE ? = 1 OR EXISTS (SELECT 1 FROM settings WHERE key = 'event')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE COALESCE(json_extract(settings.value, '$.revision'), 1) = ?`,
+    )
+    .bind(JSON.stringify({ ...nextEvent, revision: nextRevision }), nowIso(nowMs), expectedRevision, expectedRevision)
+    .run();
+  return Number(result?.meta?.changes || 0) === 1;
 }
 
 // Atomarer CAS für Event-Änderungen: erwartete Revision wird in derselben
@@ -137,25 +154,50 @@ export async function updateEventCas(db, patch, expectedRevision, nowMs = Date.n
   if (!Number.isSafeInteger(expected) || expected < 1) {
     return { ok: false, conflict: false, error: "Ungültige Revision." };
   }
-  const current = await getEvent(db);
-  const currentRevision = await getEventRevision(db);
-  if (!Number.isSafeInteger(currentRevision) || currentRevision < 1) {
-    return { ok: false, conflict: true, currentRevision: null, current: await getEvent(db) };
+  const snapshot = await readEventSnapshot(db);
+  if (snapshot.revision !== expected) {
+    return { ok: false, conflict: true, currentRevision: snapshot.revision, current: snapshot.event };
   }
-  const next = buildNextEvent(current, patch);
-  const nextRevision = currentRevision + 1;
-  const result = await db
-    .prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES ('event', ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-       WHERE COALESCE(json_extract(settings.value, '$.revision'), 1) = ?`,
-    )
-    .bind(JSON.stringify({ ...next, revision: nextRevision }), nowIso(nowMs), expected)
-    .run();
-  if (Number(result?.meta?.changes || 0) !== 1) {
-    return { ok: false, conflict: true, currentRevision: await getEventRevision(db), current: await getEvent(db) };
+  const next = buildNextEvent(snapshot.event, patch);
+  const nextRevision = snapshot.revision + 1;
+  const written = await writeEventCas(db, next, nextRevision, expected, nowMs);
+  if (!written) {
+    const latest = await readEventSnapshot(db);
+    return { ok: false, conflict: true, currentRevision: latest.revision, current: latest.event };
   }
   return { ok: true, event: next, revision: nextRevision };
+}
+
+// Web-Teilupdates: bei CAS-Konflikt wird der Patch auf den frischen Snapshot
+// erneut angewendet (bounded retries), damit unabhängige Felder nicht verloren gehen.
+export async function saveEventCas(db, patch, nowMs = Date.now(), { maxAttempts = 3 } = {}) {
+  const attempts = Math.max(1, Math.min(5, Number(maxAttempts) || 3));
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const snapshot = await readEventSnapshot(db);
+    const next = buildNextEvent(snapshot.event, patch);
+    const nextRevision = snapshot.revision + 1;
+    const written = await writeEventCas(db, next, nextRevision, snapshot.revision, nowMs);
+    if (written) return { ok: true, event: next, revision: nextRevision, attempts: attempt };
+  }
+  const latest = await readEventSnapshot(db);
+  return {
+    ok: false,
+    conflict: true,
+    error: "Festivaldaten wurden zwischenzeitlich geändert. Bitte erneut versuchen.",
+    current: latest.event,
+    currentRevision: latest.revision,
+  };
+}
+
+export async function saveEvent(db, patch, nowMs = Date.now()) {
+  const result = await saveEventCas(db, patch, nowMs);
+  if (!result.ok) {
+    const error = new Error(result.error);
+    error.conflict = true;
+    error.event = result.current;
+    throw error;
+  }
+  return result.event;
 }
 
 export async function ensureOwner(db, email, nowMs = Date.now()) {
@@ -352,9 +394,12 @@ export async function findActiveLoginCodes(db, email, nowMs = Date.now(), purpos
 
 export async function consumeLoginCode(db, id, nowMs = Date.now(), purpose = "guest") {
   const codePurpose = normalizeLoginCodePurpose(purpose);
+  const now = nowIso(nowMs);
   const result = await db
-    .prepare("UPDATE login_codes SET consumed_at = ? WHERE id = ? AND purpose = ? AND consumed_at IS NULL")
-    .bind(nowIso(nowMs), id, codePurpose)
+    .prepare(
+      "UPDATE login_codes SET consumed_at = ? WHERE id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?",
+    )
+    .bind(now, id, codePurpose, now)
     .run();
   return Boolean(result?.meta?.changes === 1);
 }

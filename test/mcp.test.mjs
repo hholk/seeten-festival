@@ -1256,3 +1256,155 @@ test("B: Offizieller MCP-SDK-Client (Streamable HTTP) initialize/list/call mit T
     await h.close();
   }
 });
+
+test("B: Öffentliche OAuth-Rate-Limits (DCR/Token/Authorize), fail-closed und kein KV-Write bei Excess", async () => {
+  const h = await startHarness();
+  try {
+    const kv = h.app.appEnv.OAUTH_KV;
+    const clientKeys = () => kv.snapshotKeys().filter((key) => key.startsWith("client:")).length;
+    const redirectUri = "http://127.0.0.1:43210/cb";
+    for (let i = 0; i < 10; i += 1) {
+      const res = await dcr(h.base, redirectUri, { client_name: `Rate Client ${i}` });
+      assert.equal(res.status, 201, `DCR ${i + 1} muss erlaubt sein`);
+    }
+    assert.equal(clientKeys(), 10);
+    const blockedDcr = await dcr(h.base, redirectUri, { client_name: "Rate Client 11" });
+    assert.equal(blockedDcr.status, 429);
+    assert.equal(blockedDcr.body.error, "temporarily_unavailable");
+    assert.ok(Number(blockedDcr.body.retryAfterSeconds) >= 1);
+    assert.equal(clientKeys(), 10, "Geblockte DCR darf keinen KV-Client schreiben");
+
+    // Token-Endpunkt: nach 60 Anfragen im Fenster wird die 61. mit 429 abgewiesen, ohne KV-Token.
+    let lastStatus = 0;
+    for (let i = 0; i < 60; i += 1) {
+      const res = await fetch(`${h.base}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: h.base },
+        body: new URLSearchParams({ grant_type: "authorization_code", code: "invalid", redirect_uri: redirectUri, client_id: "none", code_verifier: "x" }),
+      });
+      lastStatus = res.status;
+      assert.notEqual(res.status, 429, `Token-Anfrage ${i + 1} darf noch nicht limitiert sein`);
+      await res.text();
+    }
+    assert.ok([400, 401].includes(lastStatus));
+    const blockedToken = await fetch(`${h.base}/oauth/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.base },
+      body: new URLSearchParams({ grant_type: "authorization_code", code: "invalid" }),
+    });
+    assert.equal(blockedToken.status, 429);
+    assert.ok(Number(blockedToken.headers.get("retry-after")) >= 1);
+    assert.equal((await blockedToken.json()).error, "temporarily_unavailable");
+    assert.equal(kv.snapshotKeys().filter((key) => key.startsWith("token:")).length, 0);
+
+    // Authorize: nach 30 Anfragen wird die 31. mit 429 HTML abgewiesen (kein Redirect).
+    let lastAuthStatus = 0;
+    for (let i = 0; i < 30; i += 1) {
+      const res = await fetch(`${h.base}/authorize?response_type=code&client_id=unknown&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=abc&code_challenge_method=S256&state=s`, { redirect: "manual" });
+      lastAuthStatus = res.status;
+      assert.notEqual(res.status, 429);
+      await res.text();
+    }
+    assert.equal(lastAuthStatus, 400);
+    const blockedAuth = await fetch(`${h.base}/authorize?response_type=code&client_id=unknown`, { redirect: "manual" });
+    assert.equal(blockedAuth.status, 429);
+    assert.equal(blockedAuth.headers.get("location"), null);
+    assert.match(await blockedAuth.text(), /Zu viele Anfragen/);
+  } finally {
+    await h.close();
+  }
+
+  // Fail closed bei nicht verfügbarem Rate-Limit-Speicher.
+  const h2 = await startHarness();
+  try {
+    h2.app.appDb.sqlite.exec("DROP TABLE rate_limits");
+    const res = await fetch(`${h2.base}/oauth/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: h2.base },
+      body: JSON.stringify({
+        client_name: "Fail Closed",
+        redirect_uris: ["http://127.0.0.1:43210/cb"],
+        token_endpoint_auth_method: "none",
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+      }),
+    });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).error, "temporarily_unavailable");
+    assert.equal(h2.app.appEnv.OAUTH_KV.snapshotKeys().filter((key) => key.startsWith("client:")).length, 0);
+  } finally {
+    await h2.close();
+  }
+});
+
+test("B: Event-CAS Snapshot/Web-Retry und MCP-Parallelschreiber clobbern keine Felder", async () => {
+  const h = await startHarness();
+  try {
+    const db = h.app.appDb;
+    const { saveEventCas, updateEventCas, getEvent, getEventRevision } = await import("../src/d1-store.mjs");
+    // Keine settings-Zeile: nur initiale Revision 1 ist gültig.
+    const wrongInitial = await updateEventCas(db, { claim: "Falsch" }, 2, Date.now());
+    assert.equal(wrongInitial.ok, false);
+    assert.equal(wrongInitial.conflict, true);
+    assert.equal(await getEventRevision(db), 1);
+    assert.equal((await getEvent(db)).claim, "Ein Wochenende in und vor der Halle. Zelt aufbauen, Musik an, bleiben.");
+
+    const first = await updateEventCas(db, { claim: "MCP Start" }, 1, Date.now());
+    assert.equal(first.ok, true);
+    assert.equal(first.revision, 2);
+    assert.equal(await getEventRevision(db), 2);
+
+    // Wettlauf Web (Teilupdate mit Retry) gegen MCP-CAS mit gleicher Ausgangsrevision.
+    const [webResult, mcpResult] = await Promise.all([
+      saveEventCas(db, { publicNote: "Web-Hinweis" }, Date.now()),
+      updateEventCas(db, { claim: "MCP Parallel" }, 2, Date.now()),
+    ]);
+    assert.equal(webResult.ok, true, "Web-Teilupdate muss per Retry durchgehen");
+    const finalEvent = await getEvent(db);
+    assert.equal(finalEvent.publicNote, "Web-Hinweis", "Web-Feld darf nicht verloren gehen");
+    if (mcpResult.ok) {
+      assert.equal(finalEvent.claim, "MCP Parallel");
+      assert.equal(mcpResult.revision, 3);
+    } else {
+      assert.equal(mcpResult.conflict, true);
+      assert.equal(finalEvent.claim, "MCP Start", "Konfliktierter MCP-Schreiber darf nichts clobbern");
+    }
+    const successfulWrites = 1 + (mcpResult.ok ? 1 : 0);
+    assert.equal(await getEventRevision(db), 2 + successfulWrites);
+
+    // Zwei parallele Web-Teilupdates auf unterschiedliche Felder: beide erhalten.
+    const [w1, w2] = await Promise.all([
+      saveEventCas(db, { publicNote: "Web A" }, Date.now()),
+      saveEventCas(db, { locationDetail: "Halle links" }, Date.now()),
+    ]);
+    assert.equal(w1.ok, true);
+    assert.equal(w2.ok, true);
+    const merged = await getEvent(db);
+    assert.equal(merged.publicNote, "Web A");
+    assert.equal(merged.locationDetail, "Halle links");
+    assert.equal(await getEventRevision(db), 2 + successfulWrites + 2);
+  } finally {
+    await h.close();
+  }
+});
+
+test("B: consumeLoginCode ist atomar für Zweck und Ablauf", async () => {
+  const h = await startHarness();
+  try {
+    const { createLoginCode, consumeLoginCode } = await import("../src/d1-store.mjs");
+    const db = h.app.appDb;
+    const now = Date.now();
+    const guestId = await createLoginCode(db, { email: "atomic@example.test", codeHash: "h1", expiresAt: new Date(now + 2000).toISOString(), purpose: "guest" }, now);
+    const adminId = await createLoginCode(db, { email: "atomic@example.test", codeHash: "h2", expiresAt: new Date(now + 20000).toISOString(), purpose: "mcp_admin" }, now);
+    // Zweckbindung: Admin-Code ist kein Gast-Code und umgekehrt.
+    assert.equal(await consumeLoginCode(db, adminId, now + 1000, "guest"), false);
+    assert.equal(await consumeLoginCode(db, guestId, now + 1000, "mcp_admin"), false);
+    // Ablauf: abgelaufener Code ist nicht konsumierbar.
+    assert.equal(await consumeLoginCode(db, guestId, now + 3000, "guest"), false);
+    // Einmaligkeit: genau ein Konsum gelingt.
+    assert.equal(await consumeLoginCode(db, adminId, now + 3000, "mcp_admin"), true);
+    assert.equal(await consumeLoginCode(db, adminId, now + 4000, "mcp_admin"), false);
+  } finally {
+    await h.close();
+  }
+});
