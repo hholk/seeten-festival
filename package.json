@@ -6,11 +6,19 @@
   "description": "Seeten-Festival: öffentliche Landingpage, E-Mail-Code-Anmeldung und Admin-Leitstand auf Cloudflare Workers + D1.",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check src/worker.mjs && node --check src/app.mjs && node --check src/http.mjs && node --check src/public-cache.mjs && node --check src/d1-store.mjs && node --check src/store-runtime.mjs && node --check src/store-newsletter-campaigns.mjs && node --check src/web-security.mjs && node --check src/cf-access-web.mjs && node --check src/html-sanitizer.mjs && node --check src/photo-album.mjs && node --check src/mailer.mjs && node --check src/sqlite-d1.mjs && node --check public/landing.js && node --check public/api-client.js && node --check public/abmelden/abmelden.js && node --check public/anmeldung/anmeldung.js && node --check public/admin/admin.js && node --check public/admin/todos.js && node --check public/admin/todo-keyboard.js && npm test",
-    "test": "node --test test/security.test.mjs test/api.test.mjs test/admin-features.test.mjs test/mail.test.mjs test/access.test.mjs test/rate-limit.test.mjs test/etappe-b.test.mjs test/etappe-c.test.mjs test/etappe-e.test.mjs test/release.test.mjs test/board-a.test.mjs test/arrival-plan.test.mjs",
-    "test:e2e": "node --test test/e2e.mjs test/e2e-board.mjs test/e2e-arrival.mjs test/e2e-a3.mjs test/e2e-a4.mjs"
+    "check": "node --check server.mjs && node --check src/worker.mjs && node --check src/app.mjs && node --check src/http.mjs && node --check src/public-cache.mjs && node --check src/d1-store.mjs && node --check src/store-runtime.mjs && node --check src/store-newsletter-campaigns.mjs && node --check src/web-security.mjs && node --check src/cf-access-web.mjs && node --check src/html-sanitizer.mjs && node --check src/photo-album.mjs && node --check src/mailer.mjs && node --check src/sqlite-d1.mjs && node --check src/mcp.mjs && node --check src/mcp-tools.mjs && node --check src/mcp-kv.mjs && node --check src/cloudflare-workers-shim.mjs && node --check src/cloudflare-workers-stub.mjs && node --check public/landing.js && node --check public/api-client.js && node --check public/abmelden/abmelden.js && node --check public/anmeldung/anmeldung.js && node --check public/admin/admin.js && node --check public/admin/todos.js && node --check public/admin/todo-keyboard.js && npm test",
+    "test": "node --import ./test/mcp-node-preload.mjs --test test/security.test.mjs test/api.test.mjs test/admin-features.test.mjs test/mail.test.mjs test/access.test.mjs test/rate-limit.test.mjs test/etappe-b.test.mjs test/etappe-c.test.mjs test/etappe-e.test.mjs test/release.test.mjs test/board-a.test.mjs test/arrival-plan.test.mjs test/mcp.test.mjs",
+    "test:e2e": "node --import ./test/mcp-node-preload.mjs --test test/e2e.mjs test/e2e-board.mjs test/e2e-arrival.mjs test/e2e-a3.mjs test/e2e-a4.mjs test/e2e-mcp.mjs"
   },
   "engines": {
     "node": ">=22"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0"
   }
 }

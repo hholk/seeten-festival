@@ -14,9 +14,18 @@
 - **Admin-Schutz** (`src/cf-access-web.mjs`) — Cloudflare Access (beliebige dort konfigurierte Login-Methoden wie Google, E-Mail-Einmalcode oder Passkeys) + serverseitige RS256-JWKS-Prüfung und Rollenprüfung in D1.
 - **Admin-Funktionen** — WYSIWYG-Inhalte mit serverseitigem Allowlist-Sanitizer, Google-Fotos-Album-Link, Antwortübersicht nach E-Mail, Trello-artige Todos, Newsletter mit Vorschau/Batching, Gast-zu-Admin-Freischaltung (nur Owner).
 
+## KI / MCP (Admin)
+
+- **Endpunkt:** `https://seeten-festival.hholk.de/mcp` (Streamable HTTP, modern 2026-07-28 + ältere 2025er Clients)
+- **Auth:** OAuth 2.1 Authorization Code + PKCE S256 über `@cloudflare/workers-oauth-provider` (v1.5.0); Admin-Anmeldung per E-Mail-Einmalcode nur für aktive Admins in D1 (optional zusätzlich signiertes Cloudflare-Access-JWT). Keine geteilten API-Tokens.
+- **Admin-Tab:** `KI / MCP` im Adminbereich mit Endpunkt, Anleitungen für ChatGPT und Claude, Scopes, Beispiel-Prompts und per-Admin-Widerruf.
+- **Scopes:** `mcp:read`, `mcp:todos.write`, `mcp:content.write`, `mcp:event.write`, `offline_access`.
+- **Sicherheitsgrenzen:** Kein Löschen, keine E-Mails/Einladungen, keine Rollen-/Owner-Änderungen über MCP. Jeder Tool-Aufruf prüft Admin-Status und Scopes frisch aus D1; Audit ohne Inhalte/Secrets; Idempotenzschlüssel (nur Hash) in `mcp_idempotency`.
+- **Benötigte Produktionskonfiguration (nicht automatisch angelegt):** KV-Namespace `OAUTH_KV` anlegen (`npx wrangler kv namespace create OAUTH_KV`) und in `wrangler.jsonc` als `"kv_namespaces": [{ "binding": "OAUTH_KV", "id": "<namespace-id>" }]` eintragen. Ohne Bindung bleiben die MCP-Routen sicher mit 503 deaktiviert. Migration `0013_mcp_idempotency.sql` muss mit angewendet werden.
+
 ## Lokal testen
 
-Keine externen Runtime-Abhängigkeiten; Node.js >= 22 reicht:
+Node.js >= 22; für MCP sind `@cloudflare/workers-oauth-provider`, `@modelcontextprotocol/server` und `zod` als Runtime-Abhängigkeiten installiert:
 
 ```bash
 npm run check
@@ -29,6 +38,8 @@ npm run test:e2e
 npx wrangler d1 migrations apply seeten-festival --remote
 npx wrangler deploy
 ```
+
+Für den KI-/MCP-Zugang zusätzlich vor dem Deploy den KV-Namespace `OAUTH_KV` anlegen und in `wrangler.jsonc` binden (siehe oben). `compatibility_flags` enthält dafür `nodejs_compat` und `global_fetch_strictly_public` (SSRF-Schutz für Client-ID-Metadata-Dokumente).
 
 Benötigte Worker-Secrets:
 - `SESSION_SECRET` (mind. 32 Zeichen)

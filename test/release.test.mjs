@@ -37,7 +37,7 @@ test("F: realistische Alt-DB (Schema 0002) migriert verlustfrei auf 0010 inkl. I
     raw.close();
 
     const migrated = openSqliteD1(dbPath);
-    assert.equal(Number(migrated.sqlite.prepare("SELECT COUNT(*) AS n FROM local_migrations").get().n), 12);
+    assert.equal(Number(migrated.sqlite.prepare("SELECT COUNT(*) AS n FROM local_migrations").get().n), 13);
     assert.equal(migrated.sqlite.prepare("PRAGMA integrity_check").get().integrity_check, "ok");
     assert.equal(migrated.sqlite.prepare("PRAGMA foreign_key_check").all().length, 0);
 

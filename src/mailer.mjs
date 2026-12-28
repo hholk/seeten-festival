@@ -20,22 +20,29 @@ export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates
 
   // Magic link: the data sits in the URL fragment, which browsers never send to the server.
   const magicLink = email ? `${loginUrl}#${new URLSearchParams({ email, code })}` : loginUrl;
+  const isMcpAdmin = kind === "mcp_admin";
   const validity =
     kind === "invite"
       ? "Das ist dein persönlicher Einladungscode. Bewahre diese E-Mail auf und leite sie nicht weiter."
-      : "Code und Link sind 15 Minuten gültig und können einmalig verwendet werden.";
+      : isMcpAdmin
+        ? "Der Code ist 10 Minuten gültig und einmalig verwendbar. Gib ihn nur im Anmeldefenster des KI-Zugangs ein – niemals in einen Chat."
+        : "Code und Link sind 15 Minuten gültig und können einmalig verwendet werden.";
 
-  const subject = `Dein Anmeldecode für das ${eventName}: ${code}`;
+  const subject = isMcpAdmin
+    ? `Dein Admin-Code für den KI-Zugang (${eventName}): ${code}`
+    : `Dein Anmeldecode für das ${eventName}: ${code}`;
   const text = [
     `Hallo!`,
     ``,
-    `Dein persönlicher Anmeldecode für das ${eventName} lautet:`,
+    isMcpAdmin
+      ? `Dein Admin-Code für den KI-/MCP-Zugang des ${eventName} lautet:`
+      : `Dein persönlicher Anmeldecode für das ${eventName} lautet:`,
     ``,
     `    ${code}`,
     ``,
-    `Direkt anmelden: ${magicLink}`,
-    ``,
-    `Oder gib den Code unter ${loginUrl} ein.`,
+    ...(isMcpAdmin
+      ? [`Gib den Code im Anmeldefenster ein, in dem du ihn angefordert hast. Kein Link nötig.`]
+      : [`Direkt anmelden: ${magicLink}`, ``, `Oder gib den Code unter ${loginUrl} ein.`]),
     validity,
     ``,
     `Termin: ${dates || "Freitag, 30. Juli – Sonntag, 1. August 2027"}`,
@@ -44,21 +51,27 @@ export function buildLoginCodeEmail({ code, eventName = "Seeten-Festival", dates
     `Falls du diesen Code nicht angefordert hast, kannst du diese E-Mail einfach ignorieren.`,
   ].join("\n");
 
+  const htmlIntro = isMcpAdmin
+    ? "Gib diesen Code im Anmeldefenster des KI-/MCP-Zugangs ein. Er gilt nur für aktive Admins:"
+    : "Gib diesen Code auf der Anmeldeseite ein, um deine Teilnahme, deinen Schlafplatz und deine Essenswünsche einzutragen:";
+  const htmlMagic = isMcpAdmin
+    ? ""
+    : `<p style="margin:0 0 16px;text-align:center;">
+        <a href="${escapeHtml(magicLink)}" style="display:inline-block;background:#0a286f;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px;padding:14px 26px;">Direkt anmelden</a>
+      </p>`;
   const html = `<!doctype html>
 <html lang="de">
   <body style="margin:0;padding:24px;background:#fff8ea;color:#0a286f;font-family:system-ui,-apple-system,sans-serif;">
     <div style="max-width:520px;margin:0 auto;background:#ffffff;border:2px solid #0a286f;border-radius:18px;padding:28px;">
       <p style="margin:0 0 8px;color:#c92268;font-size:12px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;">${safeName}</p>
-      <h1 style="margin:0 0 12px;font-size:24px;line-height:1.15;color:#0a286f;">Dein Anmeldecode</h1>
+      <h1 style="margin:0 0 12px;font-size:24px;line-height:1.15;color:#0a286f;">${isMcpAdmin ? "Admin-Code für KI-Zugang" : "Dein Anmeldecode"}</h1>
       <p style="margin:0 0 18px;color:#3c4f7a;font-size:15px;line-height:1.5;">
-        Gib diesen Code auf der Anmeldeseite ein, um deine Teilnahme, deinen Schlafplatz und deine Essenswünsche einzutragen:
+        ${htmlIntro}
       </p>
       <div style="margin:18px 0;padding:18px;border:2px dashed #0a286f;border-radius:12px;background:#fff8ea;text-align:center;">
         <span style="font-family:ui-monospace,Menlo,monospace;font-size:32px;font-weight:800;letter-spacing:0.18em;color:#0a286f;">${safeCode}</span>
       </div>
-      <p style="margin:0 0 16px;text-align:center;">
-        <a href="${escapeHtml(magicLink)}" style="display:inline-block;background:#0a286f;color:#ffffff;font-weight:700;text-decoration:none;border-radius:999px;padding:14px 26px;">Direkt anmelden</a>
-      </p>
+      ${htmlMagic}
       <p style="margin:0 0 16px;color:#3c4f7a;font-size:13px;">${escapeHtml(validity)}</p>
       <hr style="border:0;border-top:1px solid rgba(10,40,111,0.14);margin:18px 0;" />
       <p style="margin:0;color:#3c4f7a;font-size:13px;line-height:1.5;">

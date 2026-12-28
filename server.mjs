@@ -2,7 +2,11 @@ import http from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleApiRequest, MAX_BODY_BYTES, securityHeaders } from "./src/app.mjs";
+import { registerCloudflareShim } from "./src/cloudflare-workers-shim.mjs";
+registerCloudflareShim();
+const { handleApiRequest, MAX_BODY_BYTES, securityHeaders } = await import("./src/app.mjs");
+const { handleMcpRoute, isMcpPath } = await import("./src/mcp.mjs");
+const { createMemoryKv } = await import("./src/mcp-kv.mjs");
 import { CfAccessVerifier } from "./src/cf-access-web.mjs";
 import { openSqliteD1 } from "./src/sqlite-d1.mjs";
 import { isStrongEnoughSecret } from "./src/web-security.mjs";
@@ -158,6 +162,7 @@ export function createApp({
     APP_ORIGIN: allowedOrigins.join(","),
     COOKIE_SECURE: String(Boolean(secureCookies)),
     TRUST_PROXY: String(Boolean(trustProxy)),
+    OAUTH_KV: createMemoryKv({ now }),
     ...(sendMail ? { sendMail } : {}),
   };
   const verifier = cfVerifier ?? new CfAccessVerifier({ teamDomain: "", audience: "", now });
@@ -171,6 +176,14 @@ export function createApp({
         return;
       }
       const pathname = (request.url ?? "/").split(/[?#]/, 1)[0];
+      if (isMcpPath(pathname)) {
+        const webReq = await nodeToWebRequest(request, allowedOrigins[0] || `http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
+        const webRes = await handleMcpRoute(webReq, env, { waitUntil() {} }, { cfVerifier: verifier, now });
+        if (webRes) {
+          await sendWebResponse(response, webRes, method === "HEAD");
+          return;
+        }
+      }
       if (pathname.startsWith("/api/") || pathname === "/admin/api" || pathname.startsWith("/admin/api/")) {
         const webReq = await nodeToWebRequest(request, allowedOrigins[0] || `http://${DEFAULT_HOST}:${DEFAULT_PORT}`);
         const webRes = await handleApiRequest(webReq, env, { cfVerifier: verifier, now });

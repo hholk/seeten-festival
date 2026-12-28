@@ -604,6 +604,23 @@ export async function listAnswers(db) {
   }));
 }
 
+// Nicht-personenbezogene Registrierungsstatus für sichere Admin-/MCP-Auswertung.
+export async function listRegistrationStatuses(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT r.invitation_id, r.attendance, r.guests_count, r.adults, r.children,
+              r.arrival_day, r.arrival_slot, r.departure_day, r.departure_slot,
+              r.arrival, r.departure, r.updated_at, r.revision,
+              i.revoked_at, i.expires_at, i.newsletter,
+              CASE WHEN TRIM(r.notes) <> '' THEN 1 ELSE 0 END AS has_notes,
+              CASE WHEN TRIM(r.food_notes) <> '' THEN 1 ELSE 0 END AS has_food_notes
+       FROM registrations r JOIN invitations i ON i.id = r.invitation_id
+       ORDER BY r.updated_at DESC`
+    )
+    .all();
+  return results || [];
+}
+
 // Nur aggregierte Auswertung: keine E-Mails/Namen für die Anreise-/Mahlzeitenplanung.
 export async function listPlanRegistrations(db) {
   const { results } = await db
