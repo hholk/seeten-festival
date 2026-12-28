@@ -16,6 +16,8 @@ test("A2: Tageszeit-Raster und Reihenfolge-Validierung", () => {
   assert.equal(normalizeDays([...DAYS, "2027-08-02"]), null, "kein vierter Tag");
   assert.equal(normalizeDays(["2027-08-01", "2027-07-30", "2027-07-31"]), null);
   assert.equal(normalizeDays(["2027-07-30", "2027-02-30", "2027-08-01"]), null);
+  assert.equal(normalizeDays(["2027-07-30", "2027-07-31", "2027-08-02"]), null, "Tage müssen aufeinander folgen");
+  assert.deepEqual(normalizeDays(["2027-12-30", "2027-12-31", "2028-01-01"]), ["2027-12-30", "2027-12-31", "2028-01-01"]);
   assert.deepEqual(normalizeMealTimes({ breakfast: "08:15", lunch: "13:00", dinner: "19:30" }), {
     breakfast: "08:15",
     lunch: "13:00",
@@ -133,7 +135,10 @@ test("A2: Aggregation trennt Zugesagte, Ungeklärte, Parteigrößen und Mahlzeit
     totalGuests: 12,
     totalAttendees: 5,
     plannedAttendees: 3,
+    fullyPlannedAttendees: 3,
+    partialAttendees: 0,
     unresolvedAttendees: 2,
+    timingUnknownAttendees: 2,
   });
   assert.equal(result.arrivals["2027-07-30"].morning, 3);
   assert.equal(result.departures["2027-08-01"].afternoon, 3);
@@ -141,14 +146,72 @@ test("A2: Aggregation trennt Zugesagte, Ungeklärte, Parteigrößen und Mahlzeit
   assert.equal(result.mealsByDay["2027-07-30"].lunch.certain, 3);
   assert.equal(result.mealsByDay["2027-07-30"].dinner.certain, 3);
   // Freitag Frühstück: nur möglich; Sonntag Mittag: nur möglich; Sonntag Abend: 0.
-  assert.deepEqual(result.mealsByDay["2027-07-30"].breakfast, { certain: 0, possible: 3 });
-  assert.deepEqual(result.mealsByDay["2027-08-01"].lunch, { certain: 0, possible: 3 });
-  assert.deepEqual(result.mealsByDay["2027-08-01"].dinner, { certain: 0, possible: 0 });
+  assert.deepEqual(result.mealsByDay["2027-07-30"].breakfast, { certain: 0, possible: 3, unknown: 2 });
+  assert.deepEqual(result.mealsByDay["2027-08-01"].lunch, { certain: 0, possible: 3, unknown: 2 });
+  assert.deepEqual(result.mealsByDay["2027-08-01"].dinner, { certain: 0, possible: 0, unknown: 2 });
   // Ungeklärte Partei (2 Personen) wird nicht in sichere Zahlen gemischt.
   const lunchTotal = result.mealTotals.find((meal) => meal.key === "lunch");
   assert.equal(lunchTotal.certain, 6, "Fr + Sa Mittag sicher (je 3 Personen)");
   assert.equal(lunchTotal.possible, 3, "So Mittag nur möglich");
   assert.equal(lunchTotal.max, 9);
+  assert.equal(lunchTotal.unknownPerDay, 2, "Ungeklärte Personen separat, nicht im Maximum");
+  assert.equal(result.mealsByDay["2027-07-30"].lunch.unknown, 2);
+});
+
+test("A2: Spark-Oracle – vollständig, teilweise und ungeklärt getrennt", () => {
+  const rows = [
+    {
+      attendance: "zugesagt",
+      adults: 2,
+      children: 1,
+      guests_count: 3,
+      arrival_day: "2027-07-30",
+      arrival_slot: "afternoon",
+      departure_day: "2027-08-01",
+      departure_slot: "morning",
+    },
+    { attendance: "zugesagt", adults: 2, children: 0, guests_count: 2, arrival: "Samstag?", departure: "Sonntag?" },
+    {
+      attendance: "zugesagt",
+      adults: 1,
+      children: 0,
+      guests_count: 1,
+      arrival_day: "2027-07-31",
+      arrival_slot: "morning",
+    },
+    { attendance: "abgesagt", adults: 3, children: 0, guests_count: 3, arrival_day: "2027-07-30", arrival_slot: "morning", departure_day: "2027-08-01", departure_slot: "night" },
+  ];
+  const result = aggregateArrivalPlan(rows, {
+    days: DAYS,
+    mealTimes: { breakfast: "09:00", lunch: "13:00", dinner: "19:00" },
+  });
+  assert.equal(result.totals.totalAttendees, 6);
+  assert.equal(result.totals.fullyPlannedAttendees, 3);
+  assert.equal(result.totals.partialAttendees, 1);
+  assert.equal(result.totals.unresolvedAttendees, 2);
+  assert.equal(result.totals.timingUnknownAttendees, 3);
+  assert.equal(result.totals.plannedAttendees, 4);
+  // Bekannter Endpunkt der Teilangabe wird gezählt, der fehlende nicht geraten.
+  assert.equal(result.arrivals["2027-07-30"].afternoon, 3);
+  assert.equal(result.arrivals["2027-07-31"].morning, 1);
+  assert.equal(result.departures["2027-08-01"].morning, 3);
+  assert.equal(Object.values(result.departures["2027-08-01"]).reduce((a, b) => a + b, 0), 3);
+  // Abgesagte Person (3) taucht nirgends auf.
+  assert.equal(result.arrivals["2027-07-30"].morning, 0);
+  // Exaktes Mahlzeiten-Oracle für die 3er-Party (Freitag nachmittags -> Sonntag vormittags).
+  assert.deepEqual(result.mealsByDay["2027-07-30"].lunch, { certain: 0, possible: 3, unknown: 3 });
+  assert.deepEqual(result.mealsByDay["2027-07-30"].dinner, { certain: 3, possible: 0, unknown: 3 });
+  for (const meal of ["breakfast", "lunch", "dinner"]) {
+    assert.deepEqual(result.mealsByDay["2027-07-31"][meal], { certain: 3, possible: 0, unknown: 3 });
+  }
+  assert.deepEqual(result.mealsByDay["2027-08-01"].breakfast, { certain: 0, possible: 3, unknown: 3 });
+  assert.deepEqual(result.mealsByDay["2027-08-01"].lunch, { certain: 0, possible: 0, unknown: 3 });
+  // Teilangabe und Alt-Freitext werden nicht in sichere/mögliche Zahlen gemischt.
+  const lunchTotal = result.mealTotals.find((meal) => meal.key === "lunch");
+  assert.equal(lunchTotal.certain, 3);
+  assert.equal(lunchTotal.possible, 3);
+  assert.equal(lunchTotal.max, 6);
+  assert.equal(lunchTotal.unknownPerDay, 3);
 });
 
 test("A2: Gast-API validiert Planung, Revision, Legacy-Erhalt und Admin-Auswertung", async () => {
@@ -184,8 +247,10 @@ test("A2: Gast-API validiert Planung, Revision, Legacy-Erhalt und Admin-Auswertu
     let plan = await request(h.base, "/admin/api/plan", { headers: owner });
     assert.equal(plan.status, 200);
     assert.equal(plan.data.plan.totals.unresolvedAttendees, 3);
+    assert.equal(plan.data.plan.totals.partialAttendees, 0);
     assert.equal(plan.data.plan.totals.plannedAttendees, 0);
     assert.equal(plan.data.plan.mealTotals[0].certain, 0);
+    assert.equal(plan.data.plan.mealTotals[0].unknownPerDay, 3);
 
     const before = legacy.data.registration.revision;
     const structured = await request(h.base, "/api/me/registration", {
@@ -253,13 +318,45 @@ test("A2: Gast-API validiert Planung, Revision, Legacy-Erhalt und Admin-Auswertu
     const p = plan.data.plan;
     assert.equal(p.totals.totalAttendees, 3);
     assert.equal(p.totals.plannedAttendees, 3);
+    assert.equal(p.totals.fullyPlannedAttendees, 3);
+    assert.equal(p.totals.partialAttendees, 0);
     assert.equal(p.totals.unresolvedAttendees, 0);
+    assert.equal(p.totals.timingUnknownAttendees, 0);
     assert.equal(p.arrivals["2027-07-30"].morning, 3);
     assert.equal(p.departures["2027-08-01"].afternoon, 3);
     assert.equal(p.mealsByDay["2027-07-30"].lunch.certain, 3);
     assert.equal(p.mealsByDay["2027-07-30"].breakfast.possible, 3);
     assert.equal(p.mealsByDay["2027-08-01"].lunch.possible, 3);
     assert.equal(p.mealsByDay["2027-08-01"].dinner.certain, 0);
+
+    // Teilangabe (nur Anreise) ist erlaubt, zählt aber nicht als vollständig geplant.
+    const partial = await request(h.base, "/api/me/registration", {
+      method: "PUT",
+      cookie,
+      body: {
+        displayName: "Gast",
+        adults: 2,
+        children: 1,
+        attendance: "zugesagt",
+        arrival: "Freitagabend",
+        departure: "Sonntagmittag",
+        arrivalDay: "2027-07-30",
+        arrivalSlot: "morning",
+        departureDay: "",
+        departureSlot: "",
+      },
+    });
+    assert.equal(partial.status, 200);
+    plan = await request(h.base, "/admin/api/plan", { headers: owner });
+    assert.equal(plan.data.plan.totals.fullyPlannedAttendees, 0);
+    assert.equal(plan.data.plan.totals.partialAttendees, 3);
+    assert.equal(plan.data.plan.totals.unresolvedAttendees, 0);
+    assert.equal(plan.data.plan.totals.timingUnknownAttendees, 3);
+    assert.equal(plan.data.plan.mealTotals[0].unknownPerDay, 3);
+    assert.equal(plan.data.plan.mealTotals[0].certain, 0);
+    assert.equal(plan.data.plan.mealTotals[0].possible, 0);
+    assert.equal(plan.data.plan.arrivals["2027-07-30"].morning, 3);
+    assert.equal(Object.values(plan.data.plan.departures["2027-08-01"]).reduce((a, b) => a + b, 0), 0);
 
     // Admin-API nur für Admins, nicht für Gäste.
     const guestPlan = await request(h.base, "/admin/api/plan", { cookie });

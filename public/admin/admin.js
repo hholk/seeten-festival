@@ -105,7 +105,7 @@ function renderBars(containerSelector, counts, labels, metaSelector) {
   const max = Math.max(1, ...values);
   if (metaSelector) {
     const meta = $(metaSelector);
-    if (meta) meta.textContent = total ? `${total} Antworten` : "Noch keine Daten";
+    if (meta) meta.textContent = total ? `${total} Anmeldungen (Gruppenangabe)` : "Noch keine Daten";
   }
   $(containerSelector).replaceChildren(
     ...Object.values(labels).map((label, index) => {
@@ -396,14 +396,16 @@ function renderPlan(plan) {
   if (meta) meta.textContent = `${totals.totalAttendees ?? 0} zugesagte Personen`;
   const summary = el("p", "plan-summary");
   summary.textContent =
-    `Zugesagte Personen: ${totals.totalAttendees ?? 0} · mit klarer Zeitangabe: ${totals.plannedAttendees ?? 0} · ` +
-    `ohne/unklare bzw. bisherige Freitext-Angabe: ${totals.unresolvedAttendees ?? 0} · ` +
+    `Zugesagte Personen: ${totals.totalAttendees ?? 0} · vollständig geplant: ${totals.fullyPlannedAttendees ?? 0} · ` +
+    `nur ein Ende bekannt: ${totals.partialAttendees ?? 0} · ohne/Alt-Freitext: ${totals.unresolvedAttendees ?? 0} · ` +
+    `Zeit nicht vollständig geklärt: ${totals.timingUnknownAttendees ?? 0} · ` +
     `alle registrierten Personen (inkl. offen/abgesagt): ${totals.totalGuests ?? 0}`;
   container.append(summary);
   const hint = el("p", "hint");
   hint.textContent =
     "Grobe Schätzung: Anreise/Abreise werden nur aus den gewählten Tageszeiten berechnet, nie aus Freitext geraten. " +
-    "Alle Personen einer Anmeldung teilen sich deren Zeitangabe. Mahlzeiten: Minimum = sicher anwesend, Maximum = sicher + möglich. " +
+    "Alle Personen einer Anmeldung teilen sich deren Zeitangabe. Mahlzeiten: Minimum = sicher anwesend, Maximum = sicher + möglich; " +
+    "Personen mit unvollständiger Zeitangabe stehen separat unter „Unklar“ und sind nicht im Maximum enthalten. " +
     (plan.rules?.slots || "");
   container.append(hint);
 
@@ -461,13 +463,15 @@ function renderPlan(plan) {
   const mealDefs = plan.meals || [];
   grid.append(
     makeTable(
-      "Mahlzeiten-Schätzung (Minimum–Maximum in Personen)",
+      "Mahlzeiten-Schätzung (Minimum–Maximum in Personen; Unklar separat)",
       plan.days || [],
-      (day) =>
-        mealDefs.map((meal) => {
-          const cell = plan.mealsByDay?.[day.date]?.[meal.key] || { certain: 0, possible: 0 };
-          return `${cell.certain}–${cell.certain + cell.possible}`;
+      (day) => [
+        ...mealDefs.map((meal) => {
+          const cell = plan.mealsByDay?.[day.date]?.[meal.key] || { certain: 0, possible: 0, unknown: 0 };
+          const unknown = cell.unknown ? ` (+${cell.unknown} unklar)` : "";
+          return `${cell.certain}–${cell.certain + cell.possible}${unknown}`;
         }),
+      ],
       mealDefs.map((meal) => `${meal.label} (${meal.time})`),
     ),
   );

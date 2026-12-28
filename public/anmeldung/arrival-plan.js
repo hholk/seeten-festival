@@ -3,12 +3,13 @@
 // im Gästeformular als auch serverseitig für Validierung und Admin-Auswertung genutzt.
 
 export const ARRIVAL_SLOTS = [
-  { key: "morning", label: "Vormittag", hint: "bis 12 Uhr", startMinutes: 0, endMinutes: 720 },
+  { key: "morning", label: "Vormittag", hint: "6–12 Uhr", startMinutes: 360, endMinutes: 720 },
   { key: "afternoon", label: "Nachmittag", hint: "12–18 Uhr", startMinutes: 720, endMinutes: 1080 },
-  { key: "night", label: "Abend/Nacht", hint: "ab 18 Uhr", startMinutes: 1080, endMinutes: 1800 },
+  { key: "night", label: "Abend/Nacht", hint: "18–6 Uhr (Folgetag)", startMinutes: 1080, endMinutes: 1800 },
 ];
-// "night" endet am Folgetag um 06:00 (1800 Minuten ab Tagesbeginn) – Übernachtung
-// über Mitternacht wird damit explizit abgebildet.
+// Die Bänder sind lückenlos und überschneidungsfrei ab 06:00:
+// Vormittag 06–12, Nachmittag 12–18, Abend/Nacht 18–06 am Folgetag.
+// Zeiten vor 06:00 am ersten Festivaltag liegen außerhalb des Rasters.
 
 export const SLOT_KEYS = ARRIVAL_SLOTS.map((slot) => slot.key);
 const SLOT_MAP = new Map(ARRIVAL_SLOTS.map((slot, index) => [slot.key, { ...slot, index }]));
@@ -36,7 +37,13 @@ export function normalizeDays(value) {
   if (!Array.isArray(value) || value.length !== 3) return null;
   const days = value.map((entry) => (typeof entry === "string" ? entry.trim() : ""));
   if (!days.every(isIsoDate)) return null;
-  if (!(days[0] < days[1] && days[1] < days[2])) return null;
+  // Presence windows rechnen mit Tagesindizes (Tag * 1440). Daher müssen die
+  // drei Tage Kalendertage direkt aufeinander folgen.
+  const times = days.map((day) => {
+    const [year, month, date] = day.split("-").map(Number);
+    return Date.UTC(year, month - 1, date);
+  });
+  if (times[1] - times[0] !== 86400000 || times[2] - times[1] !== 86400000) return null;
   return days;
 }
 
@@ -215,7 +222,8 @@ export function aggregateArrivalPlan(registrations, event) {
 
   let totalGuests = 0;
   let totalAttendees = 0;
-  let plannedAttendees = 0;
+  let fullyPlannedAttendees = 0;
+  let partialAttendees = 0;
   let unresolvedAttendees = 0;
   const rows = Array.isArray(registrations) ? registrations : [];
 
@@ -240,9 +248,19 @@ export function aggregateArrivalPlan(registrations, event) {
       unresolvedAttendees += people;
       continue;
     }
+    // Bekannte Endpunkte werden unabhängig gezählt (auch bei nur einer Angabe).
     if (plan.plan.arrival_day) arrivals[plan.plan.arrival_day][plan.plan.arrival_slot] += people;
     if (plan.plan.departure_day) departures[plan.plan.departure_day][plan.plan.departure_slot] += people;
-    plannedAttendees += people;
+    const hasArrival = Boolean(plan.plan.arrival_day && plan.plan.arrival_slot);
+    const hasDeparture = Boolean(plan.plan.departure_day && plan.plan.departure_slot);
+    if (!hasArrival || !hasDeparture) {
+      // Teilweise Angabe: ein Endpunkt bekannt, der andere fehlt. Für
+      // Mahlzeiten ist die Anwesenheit nicht vollständig geklärt und wird
+      // weder als sicher noch als möglich gezählt.
+      partialAttendees += people;
+      continue;
+    }
+    fullyPlannedAttendees += people;
 
     days.forEach((day, dayIndex) => {
       for (const meal of meals) {
@@ -254,6 +272,12 @@ export function aggregateArrivalPlan(registrations, event) {
     });
   }
 
+  const timingUnknownAttendees = partialAttendees + unresolvedAttendees;
+  for (const day of days) {
+    for (const meal of meals) {
+      mealsByDay[day][meal.key].unknown = timingUnknownAttendees;
+    }
+  }
   const mealTotals = meals.map((meal) => {
     let certain = 0;
     let possible = 0;
@@ -261,7 +285,16 @@ export function aggregateArrivalPlan(registrations, event) {
       certain += mealsByDay[day][meal.key].certain;
       possible += mealsByDay[day][meal.key].possible;
     }
-    return { key: meal.key, label: meal.label, time: meal.time, certain, possible, max: certain + possible };
+    return {
+      key: meal.key,
+      label: meal.label,
+      time: meal.time,
+      certain,
+      possible,
+      max: certain + possible,
+      // Personen mit unvollständiger/fehlender Zeitangabe – nicht im Max enthalten.
+      unknownPerDay: timingUnknownAttendees,
+    };
   });
 
   return {
@@ -275,13 +308,17 @@ export function aggregateArrivalPlan(registrations, event) {
     totals: {
       totalGuests,
       totalAttendees,
-      plannedAttendees,
+      plannedAttendees: fullyPlannedAttendees + partialAttendees,
+      fullyPlannedAttendees,
+      partialAttendees,
       unresolvedAttendees,
+      timingUnknownAttendees,
     },
     rules: {
-      slots: "Vormittag bis 12 Uhr, Nachmittag 12–18 Uhr, Abend/Nacht ab 18 Uhr bis 06 Uhr am Folgetag.",
+      slots:
+        "Vormittag 6–12 Uhr, Nachmittag 12–18 Uhr, Abend/Nacht 18–6 Uhr am Folgetag. Zeiten vor 6 Uhr am ersten Tag liegen außerhalb des Rasters.",
       meals:
-        "Sicher = Mahlzeit liegt zwischen spätestens Ankunft und frühester Abreise. Möglich = zusätzlich zwischen frühester Ankunft und spätester Abreise. Grobe Schätzung, keine Garantie.",
+        "Sicher = Mahlzeit liegt zwischen spätestens Ankunft und frühester Abreise. Möglich = zusätzlich zwischen frühester Ankunft und spätester Abreise. Ungeklärt = teilweise oder fehlende Zeitangabe; nicht im Maximum enthalten. Grobe Schätzung, keine Garantie.",
     },
   };
 }
