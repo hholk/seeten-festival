@@ -19,6 +19,7 @@ export async function makeHarness(options = {}) {
     allowedOrigins: [TEST_ORIGIN],
     cfVerifier: options.cfVerifier,
     secureCookies: Boolean(options.secureCookies),
+    trustProxy: Boolean(options.trustProxy),
     sendMail: options.sendMail === false ? null : (options.sendMail ?? (async (mail) => { sentEmails.push(mail); })),
     now: options.now,
   });

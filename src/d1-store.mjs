@@ -167,21 +167,28 @@ export async function createInvitation(
   const cleanName = sanitizeText(name, 80);
   const now = nowIso(nowMs);
   const id = crypto.randomUUID();
-  await db
-    .prepare(
-      `INSERT INTO invitations
-        (id, email, name, code_hash, code_hint, code_issued_at, expires_at, revoked_at, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-    )
-    .bind(id, normalized, cleanName, codeHash, codeHint, now, expiresAt, normalizeEmail(actorEmail), now, now)
-    .run();
-  await db
-    .prepare(
-      "INSERT INTO registrations (id, invitation_id, display_name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(crypto.randomUUID(), id, cleanName, now, now)
-    .run();
-  return { id, email: normalized, name: cleanName };
+  // Ein Batch verhindert halbe Einladungen (Invitation ohne Registration) und
+  // macht parallele Doppelanfragen für dieselbe E-Mail konfliktfrei.
+  await runStatements(db, [
+    db
+      .prepare(
+        `INSERT INTO invitations
+          (id, email, name, code_hash, code_hint, code_issued_at, expires_at, revoked_at, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+         ON CONFLICT(email) DO NOTHING`,
+      )
+      .bind(id, normalized, cleanName, codeHash, codeHint, now, expiresAt, normalizeEmail(actorEmail), now, now),
+    db
+      .prepare(
+        `INSERT INTO registrations (id, invitation_id, display_name, created_at, updated_at)
+         SELECT ?, i.id, ?, ?, ? FROM invitations i WHERE i.email = ?
+         ON CONFLICT(invitation_id) DO NOTHING`,
+      )
+      .bind(crypto.randomUUID(), cleanName, now, now, normalized),
+  ]);
+  const row = await findInvitationByEmail(db, normalized);
+  if (!row) throw new Error("Invitation could not be created");
+  return { id: row.id, email: row.email, name: row.name, created: row.id === id };
 }
 
 export async function updateInvitationMeta(db, id, { name, expiresAt }, nowMs = Date.now()) {
@@ -219,14 +226,18 @@ export async function createLoginCode(db, { email, codeHash, expiresAt }, nowMs 
   const normalized = normalizeEmail(email);
   const now = nowIso(nowMs);
   const id = crypto.randomUUID();
-  // Clean up expired codes for this email
-  await db.prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)").bind(normalized, now).run();
-  // Only the most recently requested code stays active.
-  await db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized).run();
-  await db
-    .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
-    .bind(id, normalized, codeHash, expiresAt, now)
-    .run();
+  // Atomar in einer D1-Batch-Transaktion: alte Codes aufräumen, übrige
+  // entwerten und den neuen Code anlegen, damit parallele Anfragen niemals
+  // zwei gleichzeitig aktive Codes hinterlassen.
+  await runStatements(db, [
+    db
+      .prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)")
+      .bind(normalized, now),
+    db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized),
+    db
+      .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
+      .bind(id, normalized, codeHash, expiresAt, now),
+  ]);
   return id;
 }
 
@@ -342,21 +353,28 @@ export async function touchInvitationLogin(db, invitationId, nowMs = Date.now())
 }
 
 export async function rateLimitHit(db, bucket, limit, windowMs, nowMs = Date.now()) {
-  const row = await db.prepare("SELECT attempts, reset_at FROM rate_limits WHERE bucket = ?").bind(bucket).first();
-  if (!row || new Date(row.reset_at).getTime() <= nowMs) {
-    const resetAt = new Date(nowMs + windowMs).toISOString();
-    await db
-      .prepare(
-        "INSERT INTO rate_limits (bucket, attempts, reset_at) VALUES (?, 1, ?) ON CONFLICT(bucket) DO UPDATE SET attempts = 1, reset_at = excluded.reset_at",
-      )
-      .bind(bucket, resetAt)
-      .run();
-    return { allowed: true, remaining: limit - 1, retryAfter: 0 };
-  }
-  const attempts = Number(row.attempts) + 1;
-  await db.prepare("UPDATE rate_limits SET attempts = ? WHERE bucket = ?").bind(attempts, bucket).run();
-  const retryAfter = Math.max(1, Math.ceil((new Date(row.reset_at).getTime() - nowMs) / 1000));
-  return { allowed: attempts <= limit, remaining: Math.max(0, limit - attempts), retryAfter };
+  const now = nowIso(nowMs);
+  const nextReset = nowIso(nowMs + windowMs);
+  // Ein einziges atomares UPSERT: parallele Requests können weder
+  // denselben Zählerstand lesen noch das Fenster doppelt zurücksetzen.
+  const row = await db
+    .prepare(
+      `INSERT INTO rate_limits (bucket, attempts, reset_at) VALUES (?, 1, ?)
+       ON CONFLICT(bucket) DO UPDATE SET
+         attempts = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.attempts + 1 END,
+         reset_at = CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
+       RETURNING attempts, reset_at`,
+    )
+    .bind(bucket, nextReset, now, now)
+    .first();
+  const attempts = Number(row?.attempts ?? 1);
+  const resetAtMs = new Date(row?.reset_at ?? nextReset).getTime();
+  const retryAfter = Math.max(0, Math.ceil((resetAtMs - nowMs) / 1000));
+  return {
+    allowed: attempts <= limit,
+    remaining: Math.max(0, limit - attempts),
+    retryAfter: attempts > limit ? Math.max(1, retryAfter) : retryAfter,
+  };
 }
 
 export async function logAudit(db, actor, action, target = null, nowMs = Date.now()) {

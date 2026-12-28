@@ -480,11 +480,13 @@ export async function handleApiRequest(request, env, options = {}) {
     }
     const ip = clientIp(request, trustProxy);
     const perIdentity = await rateLimitHit(db, `login:${ip}:${email}`, 10, 15 * 60 * 1000, nowMs);
-    if (!perIdentity.allowed) {
+    // Verteiltes Ausprobieren über viele IPs darf pro E-Mail nicht unbegrenzt sein.
+    const perEmail = await rateLimitHit(db, `login-email:${email}`, 20, 15 * 60 * 1000, nowMs);
+    if (!perIdentity.allowed || !perEmail.allowed) {
       return jsonResponse(
         429,
         { error: "Zu viele Versuche. Bitte in einigen Minuten erneut versuchen." },
-        { "Retry-After": String(perIdentity.retryAfter) },
+        { "Retry-After": String(Math.max(perIdentity.retryAfter, perEmail.retryAfter)) },
       );
     }
 
@@ -1027,6 +1029,9 @@ export async function handleApiRequest(request, env, options = {}) {
         },
         nowMs,
       );
+      if (!invitation.created) {
+        return jsonResponse(409, { error: "Für diese E-Mail-Adresse existiert bereits eine Einladung." });
+      }
       let emailSent = false;
       if (parsed.body.sendEmail && getMailProvider(env) !== "none") {
         const event = await getEvent(db);
