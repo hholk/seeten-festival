@@ -78,4 +78,3 @@ export async function readJson(request) {
     return { ok: false, status: 400, error: "Ungültiges JSON." };
   }
 }
-

@@ -282,4 +282,3 @@ export async function completeNewsletterRequest(db, idempotencyKey, response, no
     .bind(JSON.stringify(response), nowIso(nowMs), idempotencyKey)
     .run();
 }
-
