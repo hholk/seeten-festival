@@ -343,14 +343,20 @@ test("Browser A3: Landing-Poster, Gäste-Login, conditionale RSVP, 390/320, redu
     assert.equal(await fp.locator("#summary-message").isVisible(), true, "Erfolgstext muss sichtbar bleiben");
     assert.match(await fp.locator("#summary-list").innerText(), /Ich bin dabei[\s\S]*2 Erwachsene, 1 Kind[\s\S]*In der Halle[\s\S]*Vegetarisch[\s\S]*Anreise[\s\S]*Abreise/);
     assert.equal(await fp.evaluate(() => document.activeElement?.id), "summary-title", "Fokus nach Speichern auf Zusammenfassung");
+    assert.equal(await fp.locator('#member-progress li[data-step="3"]').getAttribute("aria-current"), "step", "Nach Speichern: Schritt 3 aktiv");
+    assert.equal(await fp.locator('#member-progress li[data-step="2"]').getAttribute("aria-current"), null, "Schritt 2 nicht mehr aktiv");
     await fp.screenshot({ path: join(shots, "seeten-a3-rsvp-saved-1280.png"), fullPage: true });
     await fp.reload();
     await fp.waitForSelector("#summary-panel:not([hidden])");
+    assert.equal(await fp.locator('#member-progress li[data-step="3"]').getAttribute("aria-current"), "step", "Wieder geöffnete Zusage: Schritt 3 aktiv");
+    assert.equal(await fp.locator('#member-progress li[data-step="2"]').getAttribute("aria-current"), null);
     assert.match(await fp.locator("#summary-list").innerText(), /2 Erwachsene, 1 Kind/);
     assert.match(await fp.locator("#summary-list").innerText(), /Anreise[\s\S]*Vormittag/);
 
     // Auf abgesagt wechseln: Felder werden gespeichert, aber nicht überschrieben.
     await fp.locator("#edit-registration").click();
+    assert.equal(await fp.locator('#member-progress li[data-step="2"]').getAttribute("aria-current"), "step", "Bearbeiten: Schritt 2 aktiv");
+    assert.equal(await fp.locator('#member-progress li[data-step="3"]').getAttribute("aria-current"), null);
     await fp.locator('#registration-form input[name="attendance"][value="abgesagt"]').check();
     assert.equal(await fp.locator("#party-group").isHidden(), true);
     assert.equal(await fp.locator("#travel-group").isHidden(), true);
@@ -358,17 +364,21 @@ test("Browser A3: Landing-Poster, Gäste-Login, conditionale RSVP, 390/320, redu
     await fp.waitForSelector("#summary-panel:not([hidden])");
     assert.match(await fp.locator("#summary-list").innerText(), /Ich kann leider nicht/);
     assert.doesNotMatch(await fp.locator("#summary-list").innerText(), /2 Erwachsene|In der Halle|Anreise/);
+    assert.equal(await fp.locator('#member-progress li[data-step="3"]').getAttribute("aria-current"), "step", "Abgesagt: Schritt 3 aktiv");
     await fp.screenshot({ path: join(shots, "seeten-a3-rsvp-no-1280.png"), fullPage: true });
 
     await fp.locator("#edit-registration").click();
+    assert.equal(await fp.locator('#member-progress li[data-step="2"]').getAttribute("aria-current"), "step");
     await fp.locator('#registration-form input[name="attendance"][value="noch_offen"]').check();
     await fp.locator("#registration-submit").click();
     await fp.waitForSelector("#registration-message:not([hidden])");
     assert.match(await fp.locator("#registration-message").innerText(), /Gespeichert/);
     assert.equal(await fp.locator("#summary-panel").isHidden(), true);
+    assert.equal(await fp.locator('#member-progress li[data-step="2"]').getAttribute("aria-current"), "step", "Noch offen: Schritt 2 aktiv");
     await fp.screenshot({ path: join(shots, "seeten-a3-rsvp-unknown-1280.png"), fullPage: true });
     await fp.reload();
     await fp.waitForSelector("#member-view:not([hidden])");
+    assert.equal(await fp.locator('#member-progress li[data-step="2"]').getAttribute("aria-current"), "step", "Noch offen nach Reload: Schritt 2 aktiv");
 
     // Wieder zugesagt: bisherige gültige Angaben bleiben erhalten.
     await fp.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();

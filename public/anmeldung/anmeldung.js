@@ -95,7 +95,9 @@ function show(view) {
   logoutButton.hidden = view !== "member";
   document.body.classList.toggle("is-member-view", view === "member");
   if (view === "login") setStep(1);
-  if (view === "member") setStep(2);
+  // Schritt aus dem tatsächlich sichtbaren Zustand ableiten: Zusammenfassung
+  // sichtbar = Fertig (3), Formular sichtbar = Rückmeldung (2).
+  if (view === "member") setStep(summaryPanel && !summaryPanel.hidden ? 3 : 2);
 }
 
 function setText(selector, value, fallback = "Noch offen") {
