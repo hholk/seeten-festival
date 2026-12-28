@@ -497,7 +497,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   async function commitMove(todo, listId, position) {
     const result = await api(`/admin/api/todos/${todo.id}`, {
       method: "PATCH",
-      body: JSON.stringify({ status: listId, position }),
+      body: JSON.stringify({ expectedRevision: todo.revision, status: listId, position }),
     });
     if (result?.todo) replaceTodo(result.todo);
     renderBoard();
@@ -630,11 +630,12 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     try {
       await api(`/admin/api/todo-lists/${encodeURIComponent(listId)}`, {
         method: "PATCH",
-        body: JSON.stringify({ position: nextIndex }),
+        body: JSON.stringify({ position: nextIndex, expectedRevision: state.lists[index]?.revision }),
       });
+      await refresh({ silent: true });
     } catch (error) {
       state.lists = previous;
-      renderBoard();
+      await refresh({ silent: true });
       notify(errorMessage(error, "Liste konnte nicht verschoben werden."), "error");
     }
   }
@@ -664,7 +665,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       try {
         const result = await api(`/admin/api/todo-lists/${encodeURIComponent(list.id)}`, {
           method: "PATCH",
-          body: JSON.stringify({ title }),
+          body: JSON.stringify({ title, expectedRevision: list.revision }),
         });
         const index = state.lists.findIndex((item) => item.id === list.id);
         if (index >= 0) state.lists[index] = result.list;
@@ -913,7 +914,10 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     if (!todo) return false;
     const runSave = async () => {
       try {
-        const result = await api(`/admin/api/todos/${todo.id}`, { method: "PATCH", body: JSON.stringify(payload) });
+        const result = await api(`/admin/api/todos/${todo.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ ...payload, expectedRevision: todo.revision }),
+        });
         if (result?.todo) replaceTodo(result.todo);
         if (!quiet) {
           notify("Karte gespeichert.");
@@ -926,6 +930,18 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
         renderBoard();
         return true;
       } catch (error) {
+        if (error?.status === 409) {
+          await refresh({ silent: true });
+          const fresh = findTodo(todo.id);
+          if (fresh && dialog?.open) openDialog(fresh);
+          setMessage(
+            "#todo-dialog-message",
+            "Diese Karte wurde zwischenzeitlich geändert. Aktueller Stand wurde geladen – bitte prüfen und erneut speichern.",
+            "error",
+          );
+          notify("Konflikt: Karte wurde zwischenzeitlich geändert, Stand neu geladen.", "error");
+          return false;
+        }
         setMessage("#todo-dialog-message", errorMessage(error, "Speichern fehlgeschlagen."), "error");
         return false;
       }

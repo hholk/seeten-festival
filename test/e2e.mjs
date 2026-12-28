@@ -50,7 +50,7 @@ function collectErrors(page) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error" && !/status of (401|403)/.test(message.text())) errors.push(message.text());
+    if (message.type() === "error" && !/status of (401|403|409)/.test(message.text())) errors.push(message.text());
   });
   return errors;
 }
@@ -338,6 +338,122 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     assert.deepEqual(errors, []);
     assert.deepEqual(panelErrors, []);
     await ownerContext.close();
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Browser: Newsletter-Resume nach Reload und Todo-Konfliktanzeige", async (t) => {
+  const chromium = await findPlaywright();
+  if (!chromium) {
+    t.skip("Playwright nicht lokal gefunden.");
+    return;
+  }
+  const { verifier, pair } = createVerifier();
+  const sentEmails = [];
+  const probe = createApp({
+    databasePath: ":memory:",
+    sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
+    codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: ["http://127.0.0.1:4173", "http://localhost:4173"],
+    secureCookies: false,
+  });
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const server = createApp({
+    databasePath: ":memory:",
+    sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
+    codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: [`http://127.0.0.1:${port}`, "http://127.0.0.1:4173", "http://localhost:4173"],
+    secureCookies: false,
+    sendMail: async (mail) => {
+      sentEmails.push(mail);
+    },
+  });
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+  const executablePath = await findExecutable();
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    for (const email of ["resume1@example.com", "resume2@example.com"]) {
+      const inv = await request(base, "/admin/api/invitations", {
+        method: "POST",
+        headers: owner,
+        body: { email, name: "Resume" },
+      });
+      assert.equal(inv.status, 201);
+    }
+    const first = await request(base, "/admin/api/newsletter/send", {
+      method: "POST",
+      headers: owner,
+      body: {
+        subject: "Resume-Test",
+        text: "Bitte fortsetzen",
+        audience: "all",
+        campaignId: "e2e-campaign",
+        idempotencyKey: "e2e-campaign:start",
+        limit: 1,
+      },
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.sent, 1);
+    assert.equal(first.data.done, false);
+    assert.equal(sentEmails.length, 1);
+
+    const todo = await request(base, "/admin/api/todos", {
+      method: "POST",
+      headers: owner,
+      body: { title: "Konflikt-Titel", details: "alt" },
+    });
+    assert.equal(todo.status, 201);
+
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await context.setExtraHTTPHeaders({ "cf-access-jwt-assertion": adminToken({ pair }) });
+    const page = await context.newPage();
+    const errors = collectErrors(page);
+    await page.goto(`${base}/admin`);
+    await page.waitForSelector("#admin-app:not([hidden])");
+
+    // Newsletter: unterbrochene Kampagne erscheint nach Reload und lässt sich fortsetzen.
+    await page.locator('[data-tab="newsletter"]').click();
+    await page.waitForSelector("#pane-newsletter:not([hidden])");
+    await page.waitForSelector("#newsletter-campaigns .newsletter-campaign-row");
+    const resumeButton = page.locator("#newsletter-campaigns button:has-text('Fortsetzen')");
+    await resumeButton.click();
+    await page.waitForFunction(
+      () => document.querySelector("#newsletter-message")?.textContent.includes("Versand abgeschlossen"),
+    );
+    assert.equal(sentEmails.length, 2, "Resume sendet nur den fehlenden Empfänger");
+    assert.deepEqual(sentEmails.map((m) => m.to).sort(), ["resume1@example.com", "resume2@example.com"]);
+    await page.waitForFunction(() => !document.querySelector("#newsletter-campaigns .newsletter-campaign-row"));
+
+    // Todo: parallele Änderung erzeugt 409, UI zeigt Konflikt und lädt den aktuellen Stand.
+    await page.locator('[data-tab="todos"]').click();
+    await page.waitForSelector("#pane-todos:not([hidden])");
+    await page.locator(".todo-card:has-text('Konflikt-Titel')").click();
+    await page.waitForSelector("#todo-dialog[open]");
+    await page.locator('#todo-edit-form input[name="title"]').fill("Mein neuer Titel");
+    const concurrent = await request(base, `/admin/api/todos/${todo.data.todo.id}`, {
+      method: "PATCH",
+      headers: owner,
+      body: { details: "konkurrierende Änderung", expectedRevision: todo.data.todo.revision },
+    });
+    assert.equal(concurrent.status, 200);
+    await page.locator('#todo-edit-form button[type="submit"]').click();
+    await page.waitForFunction(
+      () => document.querySelector("#todo-dialog-message")?.textContent.includes("zwischenzeitlich geändert"),
+    );
+    assert.equal(await page.locator('#todo-edit-form textarea[name="details"]').inputValue(), "konkurrierende Änderung");
+    await page.locator("#todo-dialog-close").click();
+    assert.deepEqual(errors, []);
+    await context.close();
   } finally {
     await browser.close();
     await new Promise((resolve) => server.close(resolve));

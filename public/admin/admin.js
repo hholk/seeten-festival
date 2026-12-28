@@ -737,6 +737,7 @@ async function loadNewsletter() {
     const data = await api(`/admin/api/newsletter?audience=${encodeURIComponent(audience)}`);
     state.newsletter = data;
     fillNewsletter(data.recipientsCount, data.log, data.mailProvider);
+    renderCampaigns(data.campaigns || []);
   } catch (error) {
     showError(error.message);
   }
@@ -882,6 +883,7 @@ async function refresh() {
     if (!state.contentDirty) fillContentForm(overview.content || {});
     renderPhotoAlbum(overview.photoAlbum || null);
     fillNewsletter(state.newsletter.recipientsCount || 0, state.newsletter.log || [], state.newsletter.mailProvider || overview.mailProvider);
+    renderCampaigns(state.newsletter.campaigns || []);
     renderAdmins(overview.admins, overview.isOwner);
     await loadSubscribers();
     showError(optionalErrors.length ? `Einige Bereiche konnten nicht geladen werden: ${optionalErrors.join("; ")}` : "");
@@ -1187,6 +1189,7 @@ $("#newsletter-audience")?.addEventListener("change", async (event) => {
     if (requestId !== newsletterAudienceSeq) return;
     state.newsletter = { ...(state.newsletter || {}), ...data };
     fillNewsletter(data.recipientsCount, data.log || state.newsletter.log || [], data.mailProvider);
+    renderCampaigns(data.campaigns || state.newsletter.campaigns || []);
     showError("");
   } catch (error) {
     if (requestId !== newsletterAudienceSeq) return;
@@ -1194,60 +1197,120 @@ $("#newsletter-audience")?.addEventListener("change", async (event) => {
   }
 });
 
-$("#newsletter-form")?.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const form = event.currentTarget;
+let newsletterSending = false;
+function campaignProgressText(campaign) {
+  const c = campaign.counts || {};
+  return `${campaign.processed}/${campaign.total} verarbeitet · ${c.sent || 0} gesendet · ${c.failed || 0} Fehler · ${c.unknown || 0} unklar · ${c.skipped || 0} übersprungen`;
+}
+
+function renderCampaigns(campaigns) {
+  const list = $("#newsletter-campaigns");
+  if (!list) return;
+  list.innerHTML = "";
+  const wrap = $("#newsletter-campaigns-wrap");
+  if (wrap) wrap.hidden = !list.childElementCount;
+  for (const campaign of campaigns || []) {
+    if (campaign.done) continue;
+    const li = el("li", "newsletter-campaign-row");
+    const info = el("span", "", `„${campaign.subject}“ · ${campaignProgressText(campaign)}`);
+    const button = el("button", "btn btn-outline btn-small", newsletterSending ? "Versand läuft …" : "Fortsetzen");
+    button.type = "button";
+    button.disabled = newsletterSending;
+    button.addEventListener("click", () => resumeCampaign(campaign.id));
+    li.append(info, button);
+    list.append(li);
+  }
+  if (wrap) wrap.hidden = !list.childElementCount;
+}
+
+async function sendCampaignBatch(campaignId, { start = false } = {}) {
+  const form = $("#newsletter-form");
   const data = Object.fromEntries(new FormData(form).entries());
-  if (!confirm(`Newsletter „${data.subject}“ jetzt an die gewählte Empfängergruppe senden?`)) return;
+  let offset = 0;
+  let sent = 0;
+  let failed = 0;
+  let unknown = 0;
+  let skipped = 0;
+  let total = 0;
+  const failures = [];
+  for (let guard = 0; guard < 100; guard += 1) {
+    const idempotencyKey = start && offset === 0 ? `${campaignId}:start` : `${campaignId}:${offset}`;
+    const payload = start && offset === 0 ? { ...data, campaignId, idempotencyKey } : { campaignId, offset, idempotencyKey };
+    const result = await api(
+      start && offset === 0 ? "/admin/api/newsletter/send" : "/admin/api/newsletter/continue",
+      { method: "POST", body: JSON.stringify(payload) },
+    );
+    sent += result.sent || 0;
+    failed += result.failed || 0;
+    unknown += result.unknown || 0;
+    skipped += result.skipped || 0;
+    total = result.total || total;
+    failures.push(...(result.failures || []));
+    offset = result.nextOffset || 0;
+    if (result.done) break;
+    setMessage("#newsletter-message", `Versand läuft … ${campaignProgressText({ processed: offset, total, counts: { sent, failed, unknown, skipped } })}`, "ok");
+  }
+  return { sent, failed, unknown, skipped, total, failures };
+}
+
+async function resumeCampaign(campaignId) {
+  if (newsletterSending) return;
+  newsletterSending = true;
   setMessage("#newsletter-message", "");
-  const button = $("button[type='submit']", form);
-  button.disabled = true;
+  renderCampaigns(state.newsletter?.campaigns || []);
   try {
-    const campaignId = (crypto.randomUUID?.() || String(Date.now())).replace(/[^a-zA-Z0-9_-]/g, "");
-    let offset = 0;
-    let sent = 0;
-    let failed = 0;
-    let total = 0;
-    const failures = [];
-    for (let guard = 0; guard < 100; guard += 1) {
-      if (offset === 0) {
-        const preview = await api("/admin/api/newsletter/preview", { method: "POST", body: JSON.stringify(data) });
-        const box = $("#newsletter-preview");
-        if (box) {
-          box.replaceChildren();
-          const subject = el("p", "hint", `Vorschau · Betreff: ${preview.preview.subject}`);
-          const body = document.createElement("div");
-          body.className = "newsletter-preview-body rich-copy";
-          body.innerHTML = preview.previewBodyHtml || "";
-          box.append(subject, body);
-          box.hidden = false;
-        }
-      }
-      const result = await api(
-        offset === 0 ? "/admin/api/newsletter/send" : "/admin/api/newsletter/continue",
-        {
-          method: "POST",
-          body: JSON.stringify({ ...data, campaignId, offset }),
-        },
-      );
-      sent += result.sent;
-      failed += result.failed;
-      total = result.total;
-      failures.push(...(result.failures || []));
-      offset = result.nextOffset;
-      if (result.done) break;
-      setMessage("#newsletter-message", `Versand läuft … ${offset} von ${total} verarbeitet.`, "ok");
-    }
-    const failedText = failures.length
-      ? ` Fehlgeschlagen: ${failures.slice(0, 5).map((f) => f.to).join(", ")}${failures.length > 5 ? " …" : ""}.`
+    const summary = await sendCampaignBatch(campaignId);
+    const failedText = summary.failures.length
+      ? ` Fehlgeschlagen/unklar: ${summary.failures.slice(0, 5).map((f) => `${f.to} (${f.status || "Fehler"})`).join(", ")}${summary.failures.length > 5 ? " …" : ""}.`
       : "";
-    const text = `Versand abgeschlossen: ${sent} von ${total} erfolgreich, ${failed} Fehler.${failedText}`;
-    setMessage("#newsletter-message", text, failed ? "error" : "ok");
+    const text = `Versand abgeschlossen: ${summary.sent} von ${summary.total} erfolgreich, ${summary.failed} Fehler, ${summary.unknown} unklar, ${summary.skipped} übersprungen.${failedText}`;
+    setMessage("#newsletter-message", text, summary.failed || summary.unknown ? "error" : "ok");
     await loadNewsletter();
   } catch (error) {
     setMessage("#newsletter-message", error.message, "error");
   } finally {
+    newsletterSending = false;
+    renderCampaigns(state.newsletter?.campaigns || []);
+  }
+}
+
+$("#newsletter-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (newsletterSending) return;
+  const form = event.currentTarget;
+  const data = Object.fromEntries(new FormData(form).entries());
+  if (!confirm(`Newsletter „${data.subject}“ jetzt an die gewählte Empfängergruppe senden?`)) return;
+  setMessage("#newsletter-message", "");
+  const campaignId = (crypto.randomUUID?.() || String(Date.now())).replace(/[^a-zA-Z0-9_-]/g, "");
+  newsletterSending = true;
+  const button = $("button[type='submit']", form);
+  button.disabled = true;
+  try {
+    const preview = await api("/admin/api/newsletter/preview", { method: "POST", body: JSON.stringify(data) });
+    const box = $("#newsletter-preview");
+    if (box) {
+      box.replaceChildren();
+      const subject = el("p", "hint", `Vorschau · Betreff: ${preview.preview.subject}`);
+      const body = document.createElement("div");
+      body.className = "newsletter-preview-body rich-copy";
+      body.innerHTML = preview.previewBodyHtml || "";
+      box.append(subject, body);
+      box.hidden = false;
+    }
+    const summary = await sendCampaignBatch(campaignId, { start: true });
+    const failedText = summary.failures.length
+      ? ` Fehlgeschlagen/unklar: ${summary.failures.slice(0, 5).map((f) => `${f.to} (${f.status || "Fehler"})`).join(", ")}${summary.failures.length > 5 ? " …" : ""}.`
+      : "";
+    const text = `Versand abgeschlossen: ${summary.sent} von ${summary.total} erfolgreich, ${summary.failed} Fehler, ${summary.unknown} unklar, ${summary.skipped} übersprungen.${failedText}`;
+    setMessage("#newsletter-message", text, summary.failed || summary.unknown ? "error" : "ok");
+    await loadNewsletter();
+  } catch (error) {
+    setMessage("#newsletter-message", error.message, "error");
+    await loadNewsletter().catch(() => {});
+  } finally {
+    newsletterSending = false;
     button.disabled = false;
+    renderCampaigns(state.newsletter?.campaigns || []);
   }
 });
 

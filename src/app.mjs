@@ -32,11 +32,21 @@ import {
   listInvitations,
   listNewsletterLog,
   listNewsletterRecipients,
+  listNewsletterCampaigns,
   listSubscribers,
+  createNewsletterCampaign,
+  findNewsletterCampaign,
+  getNewsletterCampaignState,
+  claimNewsletterRecipients,
+  isNewsletterRecipientStillEligible,
+  markNewsletterRecipients,
+  createNewsletterRequest,
+  completeNewsletterRequest,
   setNewsletter,
   listTodoLists,
   listTodos,
   logAudit,
+  nowIso,
   rateLimitHit,
   RateLimitUnavailableError,
   recordNewsletterSend,
@@ -65,6 +75,7 @@ import {
 import {
   hashInviteCode,
   hashSessionToken,
+  hmacHex,
   isStrongEnoughSecret,
   isValidEmail,
   normalizeEmail,
@@ -787,7 +798,12 @@ export async function handleApiRequest(request, env, options = {}) {
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
       const body = parsed.body.todo && typeof parsed.body.todo === "object" ? parsed.body.todo : parsed.body;
       const result = await updateTodo(db, todoMatch[1], body, nowMs);
-      if (!result.ok) return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
+      if (!result.ok) {
+        if (result.conflict) {
+          return jsonResponse(409, { error: result.error, conflict: true, todo: result.todo || null });
+        }
+        return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
+      }
       await logAudit(db, actor, "todo_updated", result.todo.id, nowMs);
       return jsonResponse(200, { ok: true, todo: result.todo });
     }
@@ -815,7 +831,12 @@ export async function handleApiRequest(request, env, options = {}) {
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
       const body = parsed.body.list && typeof parsed.body.list === "object" ? parsed.body.list : parsed.body;
       const result = await updateTodoList(db, todoListMatch[1], body, nowMs);
-      if (!result.ok) return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
+      if (!result.ok) {
+        if (result.conflict) {
+          return jsonResponse(409, { error: result.error, conflict: true, list: result.list || null });
+        }
+        return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
+      }
       await logAudit(db, actor, "todo_list_updated", result.list.id, nowMs);
       return jsonResponse(200, { ok: true, list: result.list });
     }
@@ -829,16 +850,26 @@ export async function handleApiRequest(request, env, options = {}) {
     // Newsletter: Vorschau, Empfängerzahl, Versand + Historie
     if (method === "GET" && pathname === "/admin/api/newsletter") {
       const audience = url.searchParams.get("audience") || "all";
-      const [recipients, log] = await Promise.all([
+      const [recipients, log, campaigns] = await Promise.all([
         listNewsletterRecipients(db, { audience }),
         listNewsletterLog(db, 20),
+        listNewsletterCampaigns(db, actor, 10),
       ]);
       return jsonResponse(200, {
         recipientsCount: recipients.length,
         recipients: recipients.map((r) => ({ email: r.email, name: r.name })),
         log,
+        campaigns,
         mailProvider: getMailProvider(env),
       });
+    }
+
+    const newsletterCampaignMatch = pathname.match(/^\/admin\/api\/newsletter\/campaigns\/([a-zA-Z0-9_-]+)$/);
+    if (newsletterCampaignMatch && method === "GET") {
+      const campaign = await findNewsletterCampaign(db, newsletterCampaignMatch[1]);
+      if (!campaign) return jsonResponse(404, { error: "Kampagne nicht gefunden." });
+      if (campaign.actor !== actor) return jsonResponse(403, { error: "Diese Newsletter-Kampagne gehört nicht zu deinem Versand." });
+      return jsonResponse(200, { campaign: await getNewsletterCampaignState(db, campaign.id) });
     }
 
     if (method === "POST" && pathname === "/admin/api/newsletter/preview") {
@@ -869,80 +900,233 @@ export async function handleApiRequest(request, env, options = {}) {
     if (method === "POST" && (pathname === "/admin/api/newsletter/send" || pathname === "/admin/api/newsletter/continue")) {
       const parsed = await readJson(request);
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-      const subject = sanitizeText(parsed.body.subject || "", 200);
-      const text = String(parsed.body.text || "").slice(0, 20000);
-      const html = String(parsed.body.html || "").slice(0, 24000);
-      const audience = ["all", "registered", "accepted"].includes(parsed.body.audience) ? parsed.body.audience : "all";
-      if (!subject || (!text.trim() && !html.trim())) {
-        return jsonResponse(400, { error: "Betreff und Text sind erforderlich." });
-      }
+      const isContinuation = pathname === "/admin/api/newsletter/continue";
       const provider = getMailProvider(env);
       if (provider === "none") {
         return jsonResponse(503, { error: "Kein E-Mail-Anbieter konfiguriert." });
       }
-      const isContinuation = pathname === "/admin/api/newsletter/continue";
-      // Fortsetzungen eines laufenden Versands zählen nicht gegen das Startlimit (max. 100 Batches/Kampagne im UI).
+      const rawCampaignId = String(parsed.body.campaignId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64);
+      if (isContinuation && !rawCampaignId) {
+        return jsonResponse(400, { error: "campaignId erforderlich." });
+      }
+      const campaignId = rawCampaignId || crypto.randomUUID();
+      const requestedOffset = Number.parseInt(parsed.body.offset, 10);
+      const safeOffset = Number.isInteger(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
+      const rawKey =
+        parsed.body.idempotencyKey ||
+        request.headers.get("idempotency-key") ||
+        (isContinuation ? `continue:${campaignId}:${safeOffset}` : `start:${campaignId}`);
+      const idempotencyKey = String(rawKey).replace(/[^a-zA-Z0-9_.:-]/g, "").slice(0, 128);
+      if (!idempotencyKey) return jsonResponse(400, { error: "Ungültiger Idempotency-Key." });
+
+      let campaign;
+      let subject;
+      let text;
+      let html;
+      let audience;
+      if (isContinuation) {
+        campaign = await findNewsletterCampaign(db, campaignId);
+        if (!campaign) return jsonResponse(404, { error: "Kampagne nicht gefunden." });
+        if (campaign.actor !== actor) {
+          return jsonResponse(403, { error: "Diese Newsletter-Kampagne gehört nicht zu deinem Versand." });
+        }
+        // Inhalt, Zielgruppe und Absender sind serverseitig unveränderlich.
+        if (parsed.body.subject !== undefined && sanitizeText(parsed.body.subject || "", 200) !== campaign.subject) {
+          return jsonResponse(409, { error: "Der Kampagneninhalt ist unveränderlich. Bitte neu starten." });
+        }
+        if (parsed.body.audience !== undefined && parsed.body.audience !== campaign.audience) {
+          return jsonResponse(409, { error: "Die Zielgruppe der Kampagne ist unveränderlich." });
+        }
+        if (parsed.body.text !== undefined && String(parsed.body.text || "").slice(0, 20000) !== campaign.body_text) {
+          return jsonResponse(409, { error: "Der Kampagneninhalt ist unveränderlich. Bitte neu starten." });
+        }
+        if (parsed.body.html !== undefined && String(parsed.body.html || "").slice(0, 24000) !== campaign.body_html) {
+          return jsonResponse(409, { error: "Der Kampagneninhalt ist unveränderlich. Bitte neu starten." });
+        }
+        subject = campaign.subject;
+        text = campaign.body_text;
+        html = campaign.body_html;
+        audience = campaign.audience;
+      } else {
+        subject = sanitizeText(parsed.body.subject || "", 200);
+        text = String(parsed.body.text || "").slice(0, 20000);
+        html = String(parsed.body.html || "").slice(0, 24000);
+        audience = ["all", "registered", "accepted"].includes(parsed.body.audience) ? parsed.body.audience : "all";
+        if (!subject || (!text.trim() && !html.trim())) {
+          return jsonResponse(400, { error: "Betreff und Text sind erforderlich." });
+        }
+      }
+
+      // Idempotency-Key ist an Actor, Art, Kampagne und kanonischen Inhalt gebunden.
+      const requestHash = await hmacHex(
+        JSON.stringify({
+          actor,
+          kind: isContinuation ? "continue" : "start",
+          campaignId,
+          subject,
+          text,
+          html,
+          audience,
+        }),
+        sessionSecret,
+      );
+      const requestRow = await createNewsletterRequest(
+        db,
+        idempotencyKey,
+        campaignId,
+        isContinuation ? "continue" : "start",
+        actor,
+        requestHash,
+        nowMs,
+      );
+      if (!requestRow.created) {
+        const existing = requestRow.row;
+        const sameRequest =
+          existing &&
+          existing.campaign_id === campaignId &&
+          existing.kind === (isContinuation ? "continue" : "start") &&
+          existing.actor === normalizeEmail(actor) &&
+          existing.request_hash === requestHash;
+        if (!sameRequest) {
+          // Niemals gespeicherte Antwortdetails an fremde/abweichende Anfragen leaken.
+          return jsonResponse(409, { error: "Idempotency-Key passt nicht zu dieser Anfrage." });
+        }
+        if (existing.status === "done" && existing.response_json) {
+          return jsonResponse(200, { ...JSON.parse(existing.response_json), replayed: true });
+        }
+        return jsonResponse(409, { error: "Diese Anfrage wird bereits verarbeitet. Bitte kurz warten." });
+      }
+
+      const failRequest = async (status, payload, headers) => {
+        // Fehlgeschlagene Vorprüfungen dürfen den Key nicht dauerhaft blockieren.
+        await db
+          .prepare("DELETE FROM newsletter_campaign_requests WHERE idempotency_key = ? AND status = 'in_progress'")
+          .bind(idempotencyKey)
+          .run();
+        return jsonResponse(status, payload, headers);
+      };
+
       if (!isContinuation) {
+        const existingCampaign = await findNewsletterCampaign(db, campaignId);
+        if (existingCampaign) {
+          return failRequest(409, { error: "Diese Kampagne existiert bereits. Bitte fortsetzen oder neuen campaignId verwenden." });
+        }
         let limit;
         try {
           limit = await rateLimitHit(db, `newsletter-send:${actor}`, 10, 10 * 60 * 1000, nowMs);
         } catch (error) {
           if (!(error instanceof RateLimitUnavailableError)) throw error;
-          return jsonResponse(503, { error: "Der Versand ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
+          return failRequest(503, { error: "Der Versand ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
         }
         if (!limit.allowed) {
-          return jsonResponse(
+          return failRequest(
             429,
             { error: "Newsletter wurde gerade mehrfach versendet. Bitte warte ein paar Minuten." },
             { "Retry-After": String(limit.retryAfter) },
           );
         }
+        const allRecipients = await listNewsletterRecipients(db, { audience });
+        if (!allRecipients.length) {
+          return failRequest(400, { error: "Keine aktiven Empfänger mit E-Mail-Adresse gefunden." });
+        }
+        const event = await getEvent(db);
+        const created = await createNewsletterCampaign(
+          db,
+          { id: campaignId, actor, subject, text, html, eventName: event.name, audience, recipients: allRecipients },
+          nowMs,
+        );
+        if (!created.ok) {
+          return failRequest(409, { error: "Diese Kampagne existiert bereits. Bitte fortsetzen oder neuen campaignId verwenden." });
+        }
+        campaign = created.campaign;
       }
-      const campaignId = String(parsed.body.campaignId || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 64) || crypto.randomUUID();
-      if (isContinuation && !parsed.body.campaignId) {
-        return jsonResponse(400, { error: "campaignId erforderlich." });
-      }
-      const allRecipients = await listNewsletterRecipients(db, { audience });
-      if (!allRecipients.length) {
-        return jsonResponse(400, { error: "Keine aktiven Empfänger mit E-Mail-Adresse gefunden." });
-      }
-      // Cloudflare Workers have a per-invocation subrequest limit. The UI sends
-      // sequential batches via offset; one call defaults to a bounded slice.
-      const requestedLimit = Number.parseInt(parsed.body.limit, 10);
-      const requestedOffset = Number.parseInt(parsed.body.offset, 10);
+
+      const event = await getEvent(db);
+      const eventName = campaign.event_name || event.name;
       const maxPerCall = provider === "stalwart" ? 12 : 40;
+      const requestedLimit = Number.parseInt(parsed.body.limit, 10);
       const batchLimit = Number.isInteger(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, maxPerCall) : maxPerCall;
-      const offset = Number.isInteger(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
-      const recipients = await Promise.all(
-        allRecipients.slice(offset, offset + batchLimit).map(async (recipient) => ({
-          ...recipient,
-          unsubscribeUrl: `${appOrigin}/abmelden#id=${recipient.invitation_id}&token=${await unsubscribeToken(recipient.invitation_id)}`,
-        })),
-      );
-      // Fortsetzungen dürfen nur mit einer Kampagne laufen, die dieser Admin gestartet hat.
-      const campaignActorKey = `newsletter-campaign:${campaignId}`;
-      if (!isContinuation) {
-        await setSetting(db, campaignActorKey, { actor, subject, audience, createdAt: new Date(nowMs).toISOString() }, nowMs);
-      } else {
-        const campaign = await getSetting(db, campaignActorKey, null);
-        if (!campaign || campaign.actor !== actor || campaign.subject !== subject || campaign.audience !== audience) {
-          return jsonResponse(403, { error: "Diese Newsletter-Kampagne gehört nicht zu deinem Versand." });
+      const claimId = crypto.randomUUID();
+      const claimedRows = await claimNewsletterRecipients(db, campaignId, batchLimit, claimId, nowMs);
+
+      const updates = [];
+      const eligible = [];
+      for (const row of claimedRows) {
+        const currentlyEligible =
+          !row.revoked_at && row.newsletter === "on" && typeof row.email === "string" && row.email.trim() !== "";
+        if (!currentlyEligible) {
+          updates.push({ invitation_id: row.invitation_id, status: "skipped", error: "not_subscribed_or_revoked" });
+          continue;
+        }
+        eligible.push({
+          invitation_id: row.invitation_id,
+          email: String(row.email).trim().toLowerCase(),
+          name: row.name || "",
+          unsubscribeUrl: `${appOrigin}/abmelden#id=${row.invitation_id}&token=${await unsubscribeToken(row.invitation_id)}`,
+        });
+      }
+
+      let batchSent = 0;
+      let batchFailed = 0;
+      let batchUnknown = 0;
+      let batchSkipped = updates.filter((u) => u.status === "skipped").length;
+      const failures = [];
+      // Jeder Empfänger wird unmittelbar vor dem tatsächlichen Provider-Aufruf
+      // erneut auf Opt-in/Revocation und aktiven Claim geprüft. Sequenziell, damit
+      // ein Opt-out während des Batches spätere Empfänger sicher noch stoppt.
+      for (const recipient of eligible) {
+        let stillEligible = false;
+        try {
+          stillEligible = await isNewsletterRecipientStillEligible(db, campaignId, recipient.invitation_id, claimId);
+        } catch {
+          stillEligible = false;
+        }
+        if (!stillEligible) {
+          batchSkipped += 1;
+          updates.push({ invitation_id: recipient.invitation_id, status: "skipped", error: "not_subscribed_or_revoked" });
+          continue;
+        }
+        let failure = null;
+        try {
+          const result = await sendNewsletterEmail(env, {
+            subject,
+            text,
+            html,
+            recipients: [recipient],
+            eventName,
+            appOrigin,
+            batchSize: 1,
+          });
+          if (result.sent === 1 && !(result.failures || []).length) {
+            batchSent += 1;
+            updates.push({ invitation_id: recipient.invitation_id, status: "sent" });
+            continue;
+          }
+          failure = (result.failures || [])[0] || { error: "Versand nicht bestätigt", definitive: false };
+        } catch (error) {
+          failure = { error: String(error?.message || "Versand unklar"), definitive: false };
+        }
+        // Nur typisierte definitive Ablehnungen sind sicher "nicht gesendet";
+        // Timeouts/Netz/5xx/fehlende Bestätigung bleiben konservativ "unknown".
+        const errorText = String(failure.error || "Versand fehlgeschlagen");
+        if (failure.definitive === true) {
+          batchFailed += 1;
+          updates.push({ invitation_id: recipient.invitation_id, status: "failed", error: errorText });
+          failures.push({ to: recipient.email, error: errorText, status: "failed" });
+        } else {
+          batchUnknown += 1;
+          updates.push({ invitation_id: recipient.invitation_id, status: "unknown", error: errorText });
+          failures.push({ to: recipient.email, error: errorText, status: "unknown" });
         }
       }
-      if (!recipients.length) {
-        return jsonResponse(400, { error: "Keine weiteren Empfänger für diesen Offset gefunden." });
+      await markNewsletterRecipients(db, campaignId, claimId, updates, nowMs);
+
+      const state = await getNewsletterCampaignState(db, campaignId);
+      if (state.done && !state.completedAt) {
+        await db.prepare("UPDATE newsletter_campaigns SET completed_at = ?, updated_at = ? WHERE id = ?").bind(nowIso(nowMs), nowIso(nowMs), campaignId).run();
       }
-      const event = await getEvent(db);
-      const result = await sendNewsletterEmail(env, {
-        subject,
-        text,
-        html,
-        recipients,
-        eventName: event.name,
-        appOrigin,
-        batchSize: provider === "stalwart" ? 4 : 10,
-      });
-      const storedHtml = buildNewsletterEmail({ subject, text, html, eventName: event.name, appOrigin }).html;
+
+      const storedHtml = buildNewsletterEmail({ subject, text, html, eventName, appOrigin }).html;
       const storedText = text || subject;
       const record = await recordNewsletterSend(
         db,
@@ -950,41 +1134,46 @@ export async function handleApiRequest(request, env, options = {}) {
           subject,
           bodyText: storedText,
           bodyHtml: storedHtml,
-          recipientsTotal: result.total,
-          sentCount: result.sent,
-          failedCount: result.failed,
-          failedRecipients: result.failures.map((f) => ({ to: f.to, error: f.error })),
-          provider: result.provider,
+          recipientsTotal: claimedRows.length,
+          sentCount: batchSent,
+          failedCount: batchFailed + batchUnknown,
+          failedRecipients: failures.map((f) => ({ to: f.to, error: f.error, status: f.status })),
+          provider,
           sentBy: actor,
         },
         nowMs,
       );
+      const hasProblems = batchFailed + batchUnknown > 0;
       await logAudit(
         db,
         actor,
-        result.failed ? "newsletter_sent_with_errors" : "newsletter_sent",
-        `${campaignId}:${offset}/${allRecipients.length}:${result.sent}/${result.total}`,
+        hasProblems ? "newsletter_sent_with_errors" : "newsletter_sent",
+        `${campaignId}:${state.processed}/${state.total}:${batchSent}/${claimedRows.length}`,
         nowMs,
       );
-      const nextOffset = offset + recipients.length;
-      const remaining = Math.max(0, allRecipients.length - nextOffset);
-      return jsonResponse(200, {
-        ok: result.sent > 0 && result.failed === 0,
-        partial: result.sent > 0 && result.failed > 0,
+      const responseBody = {
+        ok: batchSent > 0 && !hasProblems,
+        partial: batchSent > 0 && hasProblems,
         campaignId,
         newsletterId: record.id,
-        provider: result.provider,
-        total: allRecipients.length,
-        batchTotal: result.total,
-        sent: result.sent,
-        failed: result.failed,
-        failures: result.failures,
+        provider,
+        subject,
         audience,
-        offset,
-        nextOffset,
-        remaining,
-        done: remaining === 0,
-      });
+        total: state.total,
+        batchTotal: claimedRows.length,
+        sent: batchSent,
+        failed: batchFailed,
+        unknown: batchUnknown,
+        skipped: batchSkipped,
+        failures,
+        offset: state.processed - claimedRows.length,
+        nextOffset: state.processed,
+        remaining: state.remaining,
+        done: state.done,
+        counts: state.counts,
+      };
+      await completeNewsletterRequest(db, idempotencyKey, responseBody, nowMs);
+      return jsonResponse(200, responseBody);
     }
 
     if (method === "GET" && pathname === "/admin/api/subscribers") {
