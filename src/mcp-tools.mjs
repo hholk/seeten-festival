@@ -8,6 +8,7 @@ import {
   findTodoById,
   getContentBlocks,
   getEvent,
+  getEventRevision,
   getPublicRevision,
   getStats,
   listInvitations,
@@ -16,8 +17,8 @@ import {
   listTodoLists,
   listTodos,
   logAudit,
-  saveContentBlocks,
-  saveEvent,
+  updateContentBlockCas,
+  updateEventCas,
   updateTodo,
   updateTodoList,
   nowIso,
@@ -99,41 +100,48 @@ async function requireActiveAdmin(db, email) {
   return { email: admin.email, role: admin.role };
 }
 
-async function reserveIdempotency(db, env, actor, key, tool) {
-  const keyHash = await hashSessionToken(`mcp-idem:${key}`, env.SESSION_SECRET || "");
-  const now = nowIso(Date.now());
-  const pending = `pending:${crypto.randomUUID()}`;
-  const inserted = await db
-    .prepare(
-      "INSERT OR IGNORE INTO mcp_idempotency (actor, key_hash, tool, target_id, created_at) VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(actor, keyHash, tool, pending, now)
-    .run();
-  if (Number(inserted?.meta?.changes || 0) === 1) {
-    return { keyHash, owns: true, targetId: null };
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(",")}}`;
   }
-  const row = await db
-    .prepare("SELECT tool, target_id FROM mcp_idempotency WHERE actor = ? AND key_hash = ?")
-    .bind(actor, keyHash)
-    .first();
-  if (!row) return { keyHash, owns: false, targetId: null, error: "idempotency_unavailable" };
-  if (row.tool !== tool) {
-    return { keyHash, owns: false, targetId: null, error: "idempotency_key_reused" };
-  }
-  if (String(row.target_id || "").startsWith("pending:")) {
-    return { keyHash, owns: false, targetId: null, error: "idempotency_in_progress" };
-  }
-  return { keyHash, owns: false, targetId: row.target_id };
+  return JSON.stringify(value ?? null);
 }
 
-async function finishIdempotency(db, actor, keyHash, targetId) {
-  await db
-    .prepare("UPDATE mcp_idempotency SET target_id = ? WHERE actor = ? AND key_hash = ?")
-    .bind(targetId, actor, keyHash)
-    .run();
+async function idempotencyContext(env, actor, tool, key, intent) {
+  const secret = env.SESSION_SECRET || "";
+  const keyHash = await hashSessionToken(`mcp-idem:${key}`, secret);
+  const intentHash = await hashSessionToken(`mcp-intent:${tool}:${canonicalJson(intent)}`, secret);
+  return { actor, keyHash, intentHash, tool };
 }
-async function releaseIdempotency(db, actor, keyHash) {
-  await db.prepare("DELETE FROM mcp_idempotency WHERE actor = ? AND key_hash = ?").bind(actor, keyHash).run();
+
+async function findIdempotencyRow(db, actor, keyHash) {
+  return db
+    .prepare("SELECT tool, target_id, intent_hash FROM mcp_idempotency WHERE actor = ? AND key_hash = ?")
+    .bind(actor, keyHash)
+    .first();
+}
+
+async function cleanupIdempotency(db, nowMs) {
+  const cutoff = nowIso(nowMs - 90 * 24 * 60 * 60 * 1000);
+  await db
+    .prepare("DELETE FROM mcp_idempotency WHERE rowid IN (SELECT rowid FROM mcp_idempotency WHERE created_at < ? LIMIT 100)")
+    .bind(cutoff)
+    .run()
+    .catch(() => {});
+}
+
+function idempotencyMismatch(row, tool, intentHash) {
+  if (row.tool !== tool || row.intent_hash !== intentHash) {
+    return errorResult({
+      error: "idempotency_conflict",
+      message: "Idempotenzschlüssel wurde bereits mit anderem Werkzeug oder Inhalt verwendet.",
+    });
+  }
+  return null;
 }
 
 export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now() }) {
@@ -178,7 +186,10 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
       inputSchema: z.object({}).strict(),
       annotations: readOnly,
     },
-    run("mcp:read", async () => safeEvent(await getEvent(db))),
+    run("mcp:read", async () => {
+      const event = await getEvent(db);
+      return { ...safeEvent(event), revision: await getEventRevision(db) };
+    }),
   );
 
   server.registerTool(
@@ -339,7 +350,7 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
         content[row.content_key] = row.value_html || "";
         updatedAt[row.content_key] = row.updated_at || null;
       }
-      return { keys: MCP_CONTENT_KEYS, content, updatedAt };
+      return { keys: MCP_CONTENT_KEYS, content, updatedAt, revision: await getPublicRevision(db) };
     }),
   );
 
@@ -373,7 +384,7 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
     "create_todo",
     {
       title: "Todo anlegen",
-      description: "Legt eine Todo-Karte an (gleiche Validierung wie im Web). Optional mit Idempotenzschlüssel gegen Doppelanlage.",
+      description: "Legt eine Todo-Karte an (gleiche Validierung wie im Web). Idempotenzschlüssel ist Pflicht; gleicher Schlüssel mit gleichem Inhalt liefert dieselbe Karte, mit anderem Inhalt einen Konflikt.",
       inputSchema: z
         .object({
           title: z.string().min(1).max(160),
@@ -384,29 +395,32 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
           priority: z.enum(TODO_PRIORITIES).optional(),
           labels: z.array(z.enum(TODO_LABELS)).max(6).optional(),
           checklist: z.array(checklistItem).max(100).optional(),
-          idempotencyKey: idempotencyKey.optional(),
+          idempotencyKey: idempotencyKey,
         })
         .strict(),
       annotations: mutating,
     },
     run("mcp:todos.write", async (args, admin) => {
-      let reservation = null;
-      if (args.idempotencyKey) {
-        reservation = await reserveIdempotency(db, env, admin.email, args.idempotencyKey, "create_todo");
-        if (!reservation.owns) {
-          if (reservation.error === "idempotency_key_reused") {
-            return errorResult({ error: "idempotency_key_reused", message: "Idempotenzschlüssel wurde für ein anderes Werkzeug verwendet." });
-          }
-          if (reservation.error === "idempotency_in_progress") {
-            return errorResult({ error: "idempotency_in_progress", message: "Anfrage mit diesem Schlüssel wird bereits verarbeitet." });
-          }
-          if (reservation.error || !reservation.targetId) {
-            return errorResult({ error: "idempotency_unavailable", message: "Idempotenzprüfung nicht verfügbar." });
-          }
-          const existing = await findTodoById(db, reservation.targetId);
-          if (existing) return { todo: existing, idempotentReplay: true };
-          return errorResult({ error: "idempotency_unavailable", message: "Gespeichertes Ergebnis nicht gefunden." });
-        }
+      const currentTime = now();
+      await cleanupIdempotency(db, currentTime);
+      const intent = {
+        title: args.title,
+        listId: args.listId,
+        details: args.details ?? null,
+        assignee: args.assignee ?? "",
+        dueDate: args.dueDate ?? null,
+        priority: args.priority ?? "medium",
+        labels: args.labels ?? [],
+        checklist: (args.checklist ?? []).map((item) => ({ text: item.text, done: Boolean(item.done) })),
+      };
+      const ctx = await idempotencyContext(env, admin.email, "create_todo", args.idempotencyKey, intent);
+      const existingRow = await findIdempotencyRow(db, admin.email, ctx.keyHash);
+      if (existingRow) {
+        const mismatch = idempotencyMismatch(existingRow, "create_todo", ctx.intentHash);
+        if (mismatch) return mismatch;
+        const existing = await findTodoById(db, existingRow.target_id);
+        if (existing) return { todo: existing, idempotentReplay: true };
+        return errorResult({ error: "idempotency_unavailable", message: "Gespeichertes Ergebnis nicht gefunden." });
       }
       const todoInput = {
         title: args.title,
@@ -418,19 +432,21 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
         ...(args.labels !== undefined ? { labels: args.labels } : {}),
         ...(args.checklist !== undefined ? { checklist: args.checklist } : {}),
       };
-      let result;
-      try {
-        result = await createTodo(db, todoInput, admin.email, now());
-      } catch (error) {
-        if (reservation?.owns) await releaseIdempotency(db, admin.email, reservation.keyHash).catch(() => {});
-        throw error;
-      }
+      const result = await createTodo(db, todoInput, admin.email, currentTime, ctx);
       if (!result.ok) {
-        if (reservation?.owns) await releaseIdempotency(db, admin.email, reservation.keyHash).catch(() => {});
+        if (result.idempotencyConflict) {
+          const row = await findIdempotencyRow(db, admin.email, ctx.keyHash);
+          if (row) {
+            const mismatch = idempotencyMismatch(row, "create_todo", ctx.intentHash);
+            if (mismatch) return mismatch;
+            const existing = await findTodoById(db, row.target_id);
+            if (existing) return { todo: existing, idempotentReplay: true };
+          }
+          return errorResult({ error: "idempotency_conflict", message: "Idempotenzschlüssel bereits verwendet." });
+        }
         return errorResult({ error: "validation_error", message: result.error || "Todo konnte nicht angelegt werden." });
       }
-      if (reservation?.owns) await finishIdempotency(db, admin.email, reservation.keyHash, result.todo.id);
-      await logAudit(db, admin.email, "mcp_todo_created", result.todo.id, now());
+      await logAudit(db, admin.email, "mcp_todo_created", result.todo.id, currentTime);
       return { todo: result.todo };
     }),
   );
@@ -491,52 +507,49 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
     "create_todo_list",
     {
       title: "Todo-Liste anlegen",
-      description: "Legt eine neue Board-Liste an (maximal 20 aktive Listen). Optional mit Idempotenzschlüssel.",
+      description: "Legt eine neue Board-Liste an (maximal 20 aktive Listen). Idempotenzschlüssel ist Pflicht; gleicher Schlüssel mit anderem Inhalt liefert einen Konflikt.",
       inputSchema: z
         .object({
           title: z.string().min(1).max(60),
           position: z.number().int().min(0).max(20).optional(),
-          idempotencyKey: idempotencyKey.optional(),
+          idempotencyKey: idempotencyKey,
         })
         .strict(),
       annotations: mutating,
     },
     run("mcp:todos.write", async (args, admin) => {
-      let reservation = null;
-      if (args.idempotencyKey) {
-        reservation = await reserveIdempotency(db, env, admin.email, args.idempotencyKey, "create_todo_list");
-        if (!reservation.owns) {
-          if (reservation.error === "idempotency_key_reused") {
-            return errorResult({ error: "idempotency_key_reused", message: "Idempotenzschlüssel wurde für ein anderes Werkzeug verwendet." });
-          }
-          if (reservation.error === "idempotency_in_progress") {
-            return errorResult({ error: "idempotency_in_progress", message: "Anfrage mit diesem Schlüssel wird bereits verarbeitet." });
-          }
-          if (reservation.error || !reservation.targetId) {
-            return errorResult({ error: "idempotency_unavailable", message: "Idempotenzprüfung nicht verfügbar." });
-          }
-          const existing = (await listTodoLists(db)).find((list) => list.id === reservation.targetId) || null;
-          if (existing) return { list: existing, idempotentReplay: true };
-          return errorResult({ error: "idempotency_unavailable", message: "Gespeichertes Ergebnis nicht gefunden." });
-        }
+      const currentTime = now();
+      await cleanupIdempotency(db, currentTime);
+      const intent = { title: args.title, position: args.position ?? null };
+      const ctx = await idempotencyContext(env, admin.email, "create_todo_list", args.idempotencyKey, intent);
+      const existingRow = await findIdempotencyRow(db, admin.email, ctx.keyHash);
+      if (existingRow) {
+        const mismatch = idempotencyMismatch(existingRow, "create_todo_list", ctx.intentHash);
+        if (mismatch) return mismatch;
+        const existing = (await listTodoLists(db)).find((list) => list.id === existingRow.target_id) || null;
+        if (existing) return { list: existing, idempotentReplay: true };
+        return errorResult({ error: "idempotency_unavailable", message: "Gespeichertes Ergebnis nicht gefunden." });
       }
-      let result;
-      try {
-        result = await createTodoList(
-          db,
-          { title: args.title, ...(args.position !== undefined ? { position: args.position } : {}) },
-          now(),
-        );
-      } catch (error) {
-        if (reservation?.owns) await releaseIdempotency(db, admin.email, reservation.keyHash).catch(() => {});
-        throw error;
-      }
+      const result = await createTodoList(
+        db,
+        { title: args.title, ...(args.position !== undefined ? { position: args.position } : {}) },
+        currentTime,
+        ctx,
+      );
       if (!result.ok) {
-        if (reservation?.owns) await releaseIdempotency(db, admin.email, reservation.keyHash).catch(() => {});
+        if (result.idempotencyConflict) {
+          const row = await findIdempotencyRow(db, admin.email, ctx.keyHash);
+          if (row) {
+            const mismatch = idempotencyMismatch(row, "create_todo_list", ctx.intentHash);
+            if (mismatch) return mismatch;
+            const existing = (await listTodoLists(db)).find((list) => list.id === row.target_id) || null;
+            if (existing) return { list: existing, idempotentReplay: true };
+          }
+          return errorResult({ error: "idempotency_conflict", message: "Idempotenzschlüssel bereits verwendet." });
+        }
         return errorResult({ error: "validation_error", message: result.error || "Liste konnte nicht angelegt werden." });
       }
-      if (reservation?.owns) await finishIdempotency(db, admin.email, reservation.keyHash, result.list.id);
-      await logAudit(db, admin.email, "mcp_todo_list_created", result.list.id, now());
+      await logAudit(db, admin.email, "mcp_todo_list_created", result.list.id, currentTime);
       return { list: result.list };
     }),
   );
@@ -587,32 +600,39 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
     "update_content",
     {
       title: "Seiteninhalt aktualisieren",
-      description: "Aktualisiert einen der fünf bekannten Textbausteine; serverseitige HTML-Bereinigung und optionaler Revisionsvergleich.",
+      description: "Aktualisiert einen der fünf bekannten Textbausteine mit Pflicht-Revisionsprüfung (atomarer CAS gegen die öffentliche Revision).",
       inputSchema: z
         .object({
           key: z.enum(MCP_CONTENT_KEYS),
           value: z.string().min(1).max(16000),
-          expectedRevision: z.string().max(64).optional(),
+          expectedRevision: z.union([z.string().regex(/^\d+$/).max(64), z.number().int().min(0)]),
         })
         .strict(),
       annotations: mutating,
     },
     run("mcp:content.write", async (args, admin) => {
-      if (args.expectedRevision !== undefined) {
-        const currentRevision = await getPublicRevision(db);
-        if (!currentRevision || String(currentRevision) !== String(args.expectedRevision)) {
+      const sanitized = sanitizeRichText(args.value, { maxLength: 8000 });
+      const result = await updateContentBlockCas(
+        db,
+        args.key,
+        sanitized,
+        String(args.expectedRevision),
+        admin.email,
+        now(),
+      );
+      if (!result.ok) {
+        if (result.conflict) {
           return errorResult({
             error: "conflict",
             conflict: true,
-            message: "Öffentliche Inhalte wurden zwischenzeitlich geändert.",
-            currentRevision: currentRevision || null,
+            message: result.error || "Öffentliche Inhalte wurden zwischenzeitlich geändert.",
+            currentRevision: result.currentRevision || null,
           });
         }
+        return errorResult({ error: "validation_error", message: result.error || "Inhalt konnte nicht gespeichert werden." });
       }
-      const sanitized = sanitizeRichText(args.value, { maxLength: 8000 });
-      const saved = await saveContentBlocks(db, { [args.key]: sanitized }, admin.email, now());
       await logAudit(db, admin.email, "mcp_content_updated", args.key, now());
-      return { key: args.key, content: sanitized, saved: saved?.[args.key] ?? sanitized };
+      return { key: args.key, content: sanitized, revision: result.revision };
     }),
   );
 
@@ -620,9 +640,10 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
     "update_event",
     {
       title: "Festivaldaten bearbeiten",
-      description: "Ändert ausgewählte Festivaldaten (ohne Kontakt-E-Mail, Rollen oder Secrets) mit denselben Regeln wie im Adminbereich.",
+      description: "Ändert ausgewählte Festivaldaten mit Pflicht-Revisionsprüfung (atomarer CAS). Kontakt-E-Mail, Rollen, Secrets sowie die Zugriffs-Schalter registrationOpen/invitationOnly bleiben der Weboberfläche vorbehalten.",
       inputSchema: z
         .object({
+          expectedRevision: z.number().int().min(1),
           name: z.string().min(1).max(80).optional(),
           claim: z.string().max(120).optional(),
           description: z.string().max(600).optional(),
@@ -639,23 +660,35 @@ export function buildMcpServer({ McpServer, env, authInfo, now = () => Date.now(
           location: z.string().min(1).max(160).optional(),
           locationDetail: z.string().max(160).optional(),
           publicNote: z.string().max(300).optional(),
-          registrationOpen: z.boolean().optional(),
-          invitationOnly: z.boolean().optional(),
         })
         .strict(),
       annotations: mutating,
     },
     run("mcp:event.write", async (args, admin) => {
-      if (!Object.keys(args).length) return errorResult({ error: "validation_error", message: "Keine Änderungsfelder übergeben." });
-      if (args.days !== undefined && !normalizeDays(args.days)) {
+      const patch = { ...args };
+      delete patch.expectedRevision;
+      if (!Object.keys(patch).length) return errorResult({ error: "validation_error", message: "Keine Änderungsfelder übergeben." });
+      if (patch.days !== undefined && !normalizeDays(patch.days)) {
         return errorResult({ error: "validation_error", message: "days muss aus drei direkt aufeinanderfolgenden Tagen JJJJ-MM-TT bestehen." });
       }
-      if (args.mealTimes !== undefined && !normalizeMealTimes(args.mealTimes)) {
+      if (patch.mealTimes !== undefined && !normalizeMealTimes(patch.mealTimes)) {
         return errorResult({ error: "validation_error", message: "mealTimes enthält ungültige Uhrzeiten." });
       }
-      const event = await saveEvent(db, args, now());
+      const result = await updateEventCas(db, patch, args.expectedRevision, now());
+      if (!result.ok) {
+        if (result.conflict) {
+          return errorResult({
+            error: "conflict",
+            conflict: true,
+            message: "Festivaldaten wurden zwischenzeitlich geändert.",
+            currentRevision: result.currentRevision ?? null,
+            current: result.current ? safeEvent(result.current) : null,
+          });
+        }
+        return errorResult({ error: "validation_error", message: result.error || "Festivaldaten konnten nicht gespeichert werden." });
+      }
       await logAudit(db, admin.email, "mcp_event_updated", "event", now());
-      return safeEvent(event);
+      return { ...safeEvent(result.event), revision: result.revision };
     }),
   );
 

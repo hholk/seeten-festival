@@ -1167,14 +1167,14 @@ $("#answers-refresh")?.addEventListener("click", () => refresh());
 document.addEventListener("click", async (event) => {
   const revoke = event.target.closest("[data-mcp-revoke]");
   if (!revoke) return;
-  if (!confirm("KI-Verbindung wirklich widerrufen? Der Client muss sich danach neu mit Admin-Code anmelden.")) return;
+  if (!confirm("KI-Verbindung wirklich widerrufen? Der Client muss sich danach neu mit Admin-Code anmelden; Cloudflare KV verteilt die Sperre in der Regel innerhalb weniger Sekunden.")) return;
   revoke.disabled = true;
   try {
     await api("/admin/api/mcp/revoke", { method: "POST", body: JSON.stringify({ grantId: revoke.dataset.mcpRevoke }) });
     const refreshed = await api("/admin/api/mcp/status");
     state.mcp = refreshed.mcp || null;
     renderMcp(state.mcp);
-    setMessage("#mcp-message", "Verbindung widerrufen. Der bisherige Zugang ist ungültig.", "ok");
+    setMessage("#mcp-message", "Widerruf gespeichert. Cloudflare KV verteilt die Sperre in der Regel innerhalb weniger Sekunden; Adminrechte werden bei jedem Aufruf sofort aus D1 geprüft.", "ok");
   } catch (error) {
     revoke.disabled = false;
     setMessage("#mcp-message", error.message || "Widerrufen fehlgeschlagen.", "error");

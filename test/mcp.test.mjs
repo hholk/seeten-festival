@@ -5,6 +5,7 @@ import { adminToken, createVerifier } from "./helpers.mjs";
 import { createApp } from "../server.mjs";
 import { handleMcpRoute } from "../src/mcp.mjs";
 
+
 const SECRET = "test-session-secret-0123456789abcdef0123456789";
 const PEPPER = "test-code-pepper-0123456789abcdef0123456789";
 
@@ -253,6 +254,7 @@ test("B: Discovery, 401-Challenge, Konfigurationsgrenze und Größenlimits", asy
     assert.ok(meta.scopes_supported.includes("mcp:content.write"));
     assert.ok(meta.scopes_supported.includes("offline_access"));
     assert.ok(meta.code_challenge_methods_supported.includes("S256"));
+    assert.equal(meta.client_id_metadata_document_supported, true, "CIMD muss mit global_fetch_strictly_public aktiviert sein");
 
     const prm = await fetch(`${h.base}/.well-known/oauth-protected-resource/mcp`);
     assert.equal(prm.status, 200);
@@ -288,7 +290,106 @@ test("B: Discovery, 401-Challenge, Konfigurationsgrenze und Größenlimits", asy
     assert.equal((await configured.json()).error, "mcp_not_configured");
     const authorizeMissing = await handleMcpRoute(new Request(`${h.base}/authorize`), { DB: h.app.appDb, APP_ORIGIN: h.base }, {});
     assert.equal(authorizeMissing.status, 503);
-    assert.match(await authorizeMissing.text(), /noch nicht aktiviert/i);
+    assert.match(await authorizeMissing.text(), /nicht sicher konfiguriert/i);
+
+    // P0: schwache/leere Secrets sperren ALLE MCP-/OAuth-Routen vor dem Provider.
+    for (const weak of [
+      { SESSION_SECRET: "", CODE_PEPPER: PEPPER },
+      { SESSION_SECRET: "short", CODE_PEPPER: PEPPER },
+      { SESSION_SECRET: SECRET, CODE_PEPPER: "" },
+      { SESSION_SECRET: SECRET, CODE_PEPPER: "too-short" },
+      { SESSION_SECRET: "x".repeat(31), CODE_PEPPER: PEPPER },
+    ]) {
+      const weakEnv = { DB: h.app.appDb, OAUTH_KV: h.app.appEnv.OAUTH_KV, APP_ORIGIN: h.base, ...weak };
+      const mcpRes = await handleMcpRoute(new Request(`${h.base}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), weakEnv, {});
+      assert.equal(mcpRes.status, 503, JSON.stringify(weak));
+      assert.equal((await mcpRes.json()).error, "mcp_not_configured");
+      const authRes = await handleMcpRoute(new Request(`${h.base}/authorize`), weakEnv, {});
+      assert.equal(authRes.status, 503);
+      assert.match(await authRes.text(), /nicht sicher konfiguriert/i);
+      const tokenRes = await handleMcpRoute(new Request(`${h.base}/oauth/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "grant_type=authorization_code" }), weakEnv, {});
+      assert.equal(tokenRes.status, 503);
+    }
+    // Starke Secrets, aber fehlender KV: MCP-Routen bleiben sicher deaktiviert.
+    const noKvEnv = { DB: h.app.appDb, APP_ORIGIN: h.base, SESSION_SECRET: SECRET, CODE_PEPPER: PEPPER };
+    const noKvMcp = await handleMcpRoute(new Request(`${h.base}/mcp`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), noKvEnv, {});
+    assert.equal(noKvMcp.status, 503);
+    assert.equal((await noKvMcp.json()).error, "mcp_not_configured");
+    const noKvAuth = await handleMcpRoute(new Request(`${h.base}/authorize`), noKvEnv, {});
+    assert.equal(noKvAuth.status, 503);
+    assert.match(await noKvAuth.text(), /noch nicht aktiviert/i);
+
+    // Mit leerem Schlüssel gefälschte Auth-Cookie darf nie als Admin gelten.
+    const redirectUri = "http://127.0.0.1:43210/cb";
+    const client = await dcr(h.base, redirectUri);
+    const { challenge } = pkce();
+    const authUrl = authorizeUrl(h.base, { clientId: client.body.client_id, redirectUri, challenge });
+    const payload = Buffer.from(
+      JSON.stringify({ e: "owner@example.test", exp: Math.floor(Date.now() / 1000) + 300, n: "forged" }),
+    ).toString("base64url");
+    const forgedEmpty = `${payload}.${crypto.createHmac("sha256", "").update(`mcp-auth:${payload}`).digest("hex")}`;
+    const forgedRes = await handleMcpRoute(
+      new Request(authUrl, { headers: { cookie: `seeten_mcp_auth=${forgedEmpty}` } }),
+      h.app.appEnv,
+      {},
+    );
+    assert.equal(forgedRes.status, 200);
+    const forgedHtml = await forgedRes.text();
+    assert.match(forgedHtml, /Admin-Anmeldung/);
+    assert.doesNotMatch(forgedHtml, /Einwilligung/);
+
+    // P0: gestreamter Riesen-Body ohne Content-Length wird früh abgebrochen (413), nicht gepuffert.
+    let pulled = 0;
+    let cancelled = false;
+    const giantStream = new ReadableStream({
+      pull(controller) {
+        if (pulled > 4 * 1024 * 1024) {
+          controller.close();
+          return;
+        }
+        pulled += 8 * 1024;
+        controller.enqueue(new Uint8Array(8 * 1024).fill(0x61));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const streamReq = new Request(`${h.base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: giantStream,
+      duplex: "half",
+    });
+    const streamRes = await handleMcpRoute(streamReq, h.app.appEnv, {});
+    assert.equal(streamRes.status, 413);
+    assert.equal((await streamRes.json()).error, "request_too_large");
+    assert.equal(cancelled, true, "Stream muss beim Größenlimit abgebrochen werden");
+    assert.ok(pulled <= 80 * 1024, `Nicht mehr als Limit lesen (gelesen: ${pulled})`);
+
+    // Gelogene kleine Content-Length bei tatsächlich riesigem Body.
+    const lyingStream = new ReadableStream({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(16 * 1024).fill(0x62));
+      },
+    });
+    const lyingReq = new Request(`${h.base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-length": "10" },
+      body: lyingStream,
+      duplex: "half",
+    });
+    const lyingRes = await handleMcpRoute(lyingReq, h.app.appEnv, {});
+    assert.equal(lyingRes.status, 413);
+
+    // Content-Type wird an allen POST-Endpunkten geprüft.
+    const wrongTypeMcp = await handleMcpRoute(new Request(`${h.base}/mcp`, { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" }), h.app.appEnv, {});
+    assert.equal(wrongTypeMcp.status, 415);
+    const wrongTypeRegister = await handleMcpRoute(new Request(`${h.base}/oauth/register`, { method: "POST", headers: { "content-type": "text/plain" }, body: "{}" }), h.app.appEnv, {});
+    assert.equal(wrongTypeRegister.status, 415);
+    const wrongTypeForm = await handleMcpRoute(new Request(`${h.base}/authorize`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }), h.app.appEnv, {});
+    assert.equal(wrongTypeForm.status, 415);
+    const oversizedForm = await handleMcpRoute(new Request(`${h.base}/oauth/admin/request-code`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `email=${"a".repeat(9000)}` }), h.app.appEnv, {});
+    assert.equal(oversizedForm.status, 413);
 
     // Oversized JSON-RPC request (>64 KB) wird abgelehnt, bevor Tools laufen.
     const huge = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_event", arguments: { pad: "x".repeat(70000) } } });
@@ -330,6 +431,14 @@ test("B: OAuth 2.1 Autorisierungscode + PKCE S256, Konsens, Replay, Refresh und 
     );
     assert.equal(unknownClient.status, 400);
     assert.equal(unknownClient.headers.get("location"), null);
+    // Exakte Redirect-Allowlist: anderer Pfad/Host derselben Loopback-Adresse wird lokal abgelehnt.
+    const wrongPathUri = "http://127.0.0.1:43210/other";
+    const wrongPath = await fetch(
+      authorizeUrl(h.base, { clientId: client.body.client_id, redirectUri: wrongPathUri, challenge }),
+      { redirect: "manual" },
+    );
+    assert.equal(wrongPath.status, 400);
+    assert.equal(wrongPath.headers.get("location"), null);
     for (const [extra, expectedError] of [
       [{ code_challenge_method: "plain" }, "invalid_request"],
       [{ response_type: "token" }, "unsupported_response_type"],
@@ -628,6 +737,47 @@ test("B: Admin-OTP nur für aktive Admins, Access-JWT nur signiert, kein Header-
     assert.match(await validAccess.text(), /Einwilligung|erlauben/);
     assert.doesNotMatch(await (await fetch(authUrl, { redirect: "manual", headers: { "cf-access-jwt-assertion": adminToken({ pair: h.pair, email: "gast@example.test" }) } })).text(), /Einwilligung/);
 
+    // P0: Zweck-Trennung – Gast-OTP für Admin-E-Mail öffnet keinen MCP-Zugang.
+    const guestCodeReq = await fetch(`${h.base}/api/auth/request-code`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: h.base },
+      body: JSON.stringify({ email: "owner@example.test" }),
+    });
+    assert.equal(guestCodeReq.status, 200);
+    const guestPurposeCode = h.sentEmails.at(-1).code;
+    const guestCodeAtMcp = await fetch(`${h.base}/oauth/admin/verify`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.base },
+      body: new URLSearchParams({ email: "owner@example.test", code: guestPurposeCode, return_to: "/authorize" }),
+    });
+    assert.equal(guestCodeAtMcp.status, 400);
+    assert.equal(cookieHeader(guestCodeAtMcp), "");
+
+    // MCP-Admin-Code funktioniert nicht für den Gäste-Login und bleibt für MCP gültig.
+    const mcpCodeReq = await fetch(`${h.base}/oauth/admin/request-code`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.base },
+      body: new URLSearchParams({ email: "owner@example.test", return_to: "/authorize" }),
+    });
+    assert.equal(mcpCodeReq.status, 200);
+    const mcpPurposeCode = h.sentEmails.at(-1).code;
+    const mcpCodeAtGuest = await fetch(`${h.base}/api/auth/login`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: h.base },
+      body: JSON.stringify({ email: "owner@example.test", code: mcpPurposeCode }),
+    });
+    assert.equal(mcpCodeAtGuest.status, 401);
+    const mcpCodeAtMcp = await fetch(`${h.base}/oauth/admin/verify`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.base },
+      body: new URLSearchParams({ email: "owner@example.test", code: mcpPurposeCode, return_to: "/authorize" }),
+    });
+    assert.equal(mcpCodeAtMcp.status, 303);
+    assert.match(cookieHeader(mcpCodeAtMcp), /seeten_mcp_auth=/);
+
     // Rate Limit: max. 5 Code-Anfragen pro E-Mail im Fenster.
     for (let i = 0; i < 4; i += 1) {
       const res = await adminCodeLogin(h.base, h.sentEmails, "rate@example.test", "/authorize");
@@ -775,48 +925,57 @@ test("B: MCP-Tools, Scopes/Step-up, PII-Redaktion, Idempotenz, CAS und Audit", a
     const bigCall = await mcpCall(h.base, writeToken, "tools/call", {}, { bodyOverride: bigBody });
     assert.equal(bigCall.status, 413);
 
-    // Eingabevalidierung: zusätzliche Felder (actor/email) und SQL-Strings werden abgelehnt.
+    // Eingabevalidierung: zusätzliche Felder (actor/email), fehlender Idempotenzschlüssel und SQL-Strings.
+    const missingKey = await toolCall(h.base, writeToken, "create_todo", { title: "Ohne Schlüssel", listId: "open" });
+    assert.ok(missingKey.result?.isError || missingKey.json?.error, "Idempotenzschlüssel muss Pflicht sein");
     const extraField = await toolCall(h.base, writeToken, "create_todo", {
       title: "Injektion",
       listId: "open",
       actor: "owner@example.test",
+      idempotencyKey: "idem-extra-0001",
     });
     assert.ok(extraField.result?.isError || extraField.json?.error || extraField.data?.error, "Unbekannte Felder müssen abgelehnt werden");
     const badList = await toolCall(h.base, writeToken, "create_todo", {
       title: "SQL",
       listId: "open'; DROP TABLE todos;--",
+      idempotencyKey: "idem-badlist-0001",
     });
     assert.ok(badList.result?.isError || badList.data?.error);
     const tables = await h.app.appDb.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='todos'").first();
     assert.ok(tables);
 
-    // create_todo mit Idempotenzschlüssel: Doppelaufruf erzeugt keine zweite Karte.
-    const created = await toolCall(h.base, writeToken, "create_todo", {
+    // create_todo mit Pflicht-Idempotenzschlüssel: Doppelaufruf erzeugt keine zweite Karte.
+    const createPayload = {
       title: "MCP-Karte",
       listId: "open",
       priority: "high",
       labels: ["food"],
       checklist: [{ text: "Kabel prüfen" }],
       idempotencyKey: "idem-create-0001",
-    });
+    };
+    const created = await toolCall(h.base, writeToken, "create_todo", createPayload);
     assert.equal(created.status, 200, created.text);
     assert.equal(created.result.isError, undefined);
     const todoId = created.data.todo.id;
     assert.equal(created.data.todo.checklist.length, 1);
-    const replay = await toolCall(h.base, writeToken, "create_todo", {
-      title: "MCP-Karte",
-      listId: "open",
-      idempotencyKey: "idem-create-0001",
-    });
+    const replay = await toolCall(h.base, writeToken, "create_todo", createPayload);
     assert.equal(replay.data.idempotentReplay, true);
     assert.equal(replay.data.todo.id, todoId);
     const countTodos = (await h.app.appDb.prepare("SELECT COUNT(*) n FROM todos WHERE title = 'MCP-Karte'").first()).n;
     assert.equal(Number(countTodos), 1);
+    // Gleicher Schlüssel mit anderem Inhalt => Konflikt, keine stille Wiederverwendung.
+    const differentPayload = await toolCall(h.base, writeToken, "create_todo", {
+      ...createPayload,
+      title: "Anderes Ziel",
+    });
+    assert.equal(differentPayload.data.error, "idempotency_conflict");
+    assert.equal((await h.app.appDb.prepare("SELECT COUNT(*) n FROM todos WHERE title = 'Anderes Ziel'").first()).n, 0);
+    // Gleicher Schlüssel mit anderem Werkzeug => Konflikt.
     const reusedKey = await toolCall(h.base, writeToken, "create_todo_list", {
       title: "Andere Liste",
       idempotencyKey: "idem-create-0001",
     });
-    assert.equal(reusedKey.data.error, "idempotency_key_reused");
+    assert.equal(reusedKey.data.error, "idempotency_conflict");
 
     // Parallele Updates mit derselben Revision: genau einer gewinnt, einer bekommt Konflikt.
     const revision = created.data.todo.revision;
@@ -830,12 +989,23 @@ test("B: MCP-Tools, Scopes/Step-up, PII-Redaktion, Idempotenz, CAS und Audit", a
     const freshTodo = await h.app.appDb.prepare("SELECT revision FROM todos WHERE id = ?").bind(todoId).first();
     assert.equal(Number(freshTodo.revision), revision + 1);
 
-    // Listen: anlegen, archivieren (reversibel), Vorschau für Löschen ohne Seiteneffekt.
+    // Listen: anlegen (Idempotenz Pflicht), archivieren (reversibel), Vorschau ohne Seiteneffekt.
     const listCreated = await toolCall(h.base, writeToken, "create_todo_list", {
       title: "MCP Liste",
       idempotencyKey: "idem-list-0001",
     });
     const newList = listCreated.data.list;
+    const listReplay = await toolCall(h.base, writeToken, "create_todo_list", {
+      title: "MCP Liste",
+      idempotencyKey: "idem-list-0001",
+    });
+    assert.equal(listReplay.data.idempotentReplay, true);
+    assert.equal(listReplay.data.list.id, newList.id);
+    const listDifferent = await toolCall(h.base, writeToken, "create_todo_list", {
+      title: "MCP Liste anders",
+      idempotencyKey: "idem-list-0001",
+    });
+    assert.equal(listDifferent.data.error, "idempotency_conflict");
     const archived = await toolCall(h.base, writeToken, "update_todo_list", {
       id: newList.id,
       expectedRevision: newList.revision,
@@ -848,26 +1018,82 @@ test("B: MCP-Tools, Scopes/Step-up, PII-Redaktion, Idempotenz, CAS und Audit", a
     const openList = await h.app.appDb.prepare("SELECT COUNT(*) n FROM todo_lists WHERE id = 'open'").first();
     assert.equal(Number(openList.n), 1, "Vorschau darf nichts löschen");
 
-    // Inhalte: HTML wird bereinigt.
-    const content = await toolCall(h.base, writeToken, "update_content", {
+    // Inhalte: Pflicht-Revision, atomarer CAS, parallele Schreiber clobbern nicht.
+    const contentBefore = await toolCall(h.base, readToken, "list_content");
+    const contentRev = contentBefore.data.revision;
+    assert.ok(contentRev);
+    const noRevisionContent = await toolCall(h.base, writeToken, "update_content", {
+      key: "landing_disclaimer",
+      value: "<p>Ohne Revision</p>",
+    });
+    assert.ok(noRevisionContent.result?.isError || noRevisionContent.json?.error, "expectedRevision muss Pflicht sein");
+    const [c1, c2] = await Promise.all([
+      toolCall(h.base, writeToken, "update_content", {
+        key: "landing_disclaimer",
+        value: "<p>Kandidat A</p>",
+        expectedRevision: contentRev,
+      }),
+      toolCall(h.base, writeToken, "update_content", {
+        key: "landing_disclaimer",
+        value: "<p>Kandidat B</p>",
+        expectedRevision: contentRev,
+      }),
+    ]);
+    const contentOutcomes = [c1, c2].map((entry) => ({ error: entry.data?.error || null, content: entry.data?.content || null }));
+    assert.equal(contentOutcomes.filter((entry) => !entry.error).length, 1, JSON.stringify(contentOutcomes));
+    assert.equal(contentOutcomes.filter((entry) => entry.error === "conflict").length, 1);
+    const storedContent = (await toolCall(h.base, readToken, "list_content")).data;
+    const winner = contentOutcomes.find((entry) => !entry.error).content;
+    assert.equal(storedContent.content.landing_disclaimer, winner);
+    assert.notEqual(storedContent.revision, contentRev);
+    // Sanitizer arbeitet weiterhin; HTML-Bereinigung vor CAS.
+    const sanitizedContent = await toolCall(h.base, writeToken, "update_content", {
       key: "landing_disclaimer",
       value: "<p>Hinweis <strong>neu</strong></p><script>alert(1)</script>",
+      expectedRevision: storedContent.revision,
     });
-    assert.equal(content.data.content, "<p>Hinweis <strong>neu</strong></p>");
-    const badContentKey = await toolCall(h.base, writeToken, "update_content", { key: "secret", value: "x" });
+    assert.equal(sanitizedContent.data.content, "<p>Hinweis <strong>neu</strong></p>");
+    const badContentKey = await toolCall(h.base, writeToken, "update_content", {
+      key: "secret",
+      value: "x",
+      expectedRevision: sanitizedContent.data.revision,
+    });
     assert.ok(badContentKey.result?.isError || badContentKey.json?.error);
 
-    // Event: nur erlaubte Felder, ungültige Tage werden abgelehnt.
+    // Event: Pflicht-Revision, atomarer CAS, keine Zugriffs-Schalter über MCP.
+    const eventBefore = await toolCall(h.base, readToken, "get_event");
+    const eventRev = eventBefore.data.revision;
+    assert.ok(eventRev);
+    const policyToggle = await toolCall(h.base, writeToken, "update_event", {
+      expectedRevision: eventRev,
+      registrationOpen: false,
+    });
+    assert.ok(policyToggle.result?.isError || policyToggle.json?.error, "registrationOpen/invitationOnly dürfen nicht über MCP änderbar sein");
+    const noRevisionEvent = await toolCall(h.base, writeToken, "update_event", { publicNote: "Ohne Revision" });
+    assert.ok(noRevisionEvent.result?.isError || noRevisionEvent.json?.error);
     const badDays = await toolCall(h.base, writeToken, "update_event", {
+      expectedRevision: eventRev,
       days: ["2027-07-30", "2027-07-31", "2027-08-02"],
     });
     assert.equal(badDays.data.error, "validation_error");
+    const [e1, e2] = await Promise.all([
+      toolCall(h.base, writeToken, "update_event", { expectedRevision: eventRev, publicNote: "Kandidat A" }),
+      toolCall(h.base, writeToken, "update_event", { expectedRevision: eventRev, publicNote: "Kandidat B" }),
+    ]);
+    const eventOutcomes = [e1, e2].map((entry) => ({ error: entry.data?.error || null, publicNote: entry.data?.publicNote || null }));
+    assert.equal(eventOutcomes.filter((entry) => !entry.error).length, 1, JSON.stringify(eventOutcomes));
+    assert.equal(eventOutcomes.filter((entry) => entry.error === "conflict").length, 1);
+    const eventAfter = await toolCall(h.base, readToken, "get_event");
+    assert.equal(eventAfter.data.publicNote, eventOutcomes.find((entry) => !entry.error).publicNote);
+    assert.equal(eventAfter.data.revision, eventRev + 1);
     const goodEvent = await toolCall(h.base, writeToken, "update_event", {
+      expectedRevision: eventAfter.data.revision,
       publicNote: "MCP Hinweis",
       mealTimes: { breakfast: "08:30", lunch: "13:00", dinner: "19:00" },
     });
     assert.equal(goodEvent.data.publicNote, "MCP Hinweis");
     assert.equal(goodEvent.data.mealTimes.breakfast, "08:30");
+    assert.equal(goodEvent.data.revision, eventRev + 2);
 
     // Audit: Actor kommt aus dem Token, keine Inhalte/Codes in Ziel/Logs.
     const audits = (await h.app.appDb.prepare("SELECT actor, action, target FROM audit_log WHERE action LIKE 'mcp_%'").all()).results;

@@ -24,6 +24,7 @@ import { buildMcpServer, MCP_SCOPES, MCP_SCOPE_IDS, scopeForTool } from "./mcp-t
 import {
   hashInviteCode,
   hmacHex,
+  isStrongEnoughSecret,
   isValidEmail,
   normalizeCode,
   normalizeEmail,
@@ -39,6 +40,134 @@ const AUTH_COOKIE = "seeten_mcp_auth";
 const AUTH_TTL_SECONDS = 10 * 60;
 const OTP_MINUTES = 10;
 const OAUTH_PATH_PREFIXES = ["/mcp", "/authorize", "/oauth/", "/.well-known/oauth-", "/.well-known/openid-configuration"];
+const BODY_LIMIT_MCP = 64 * 1024;
+const BODY_LIMIT_OAUTH_JSON = 16 * 1024;
+const BODY_LIMIT_FORM = 8 * 1024;
+const parsedBodyCache = new WeakMap();
+
+export function mcpSecretsConfigured(env) {
+  return isStrongEnoughSecret(env?.SESSION_SECRET || "") && isStrongEnoughSecret(env?.CODE_PEPPER || "");
+}
+
+function bodyLimitForPath(pathname) {
+  if (pathname === "/mcp" || pathname.startsWith("/mcp/")) return BODY_LIMIT_MCP;
+  if (pathname === "/oauth/register" || pathname === "/oauth/token") return BODY_LIMIT_OAUTH_JSON;
+  return BODY_LIMIT_FORM;
+}
+
+function expectedContentKind(pathname) {
+  if (pathname === "/mcp" || pathname.startsWith("/mcp/") || pathname === "/oauth/register") return "json";
+  if (pathname === "/oauth/token") return "oauth_token";
+  if (pathname === "/authorize" || pathname.startsWith("/oauth/admin/")) return "form";
+  return null;
+}
+
+function contentTypeAllowed(kind, header) {
+  if (!kind) return true;
+  const mediaType = String(header || "").split(";")[0].trim().toLowerCase();
+  if (kind === "json") return mediaType === "application/json";
+  if (kind === "form") return mediaType === "application/x-www-form-urlencoded";
+  if (kind === "oauth_token") return mediaType === "application/x-www-form-urlencoded" || mediaType === "application/json";
+  return false;
+}
+
+function preflightError(pathname, status, message) {
+  if (pathname === "/authorize" || pathname.startsWith("/oauth/admin/")) {
+    const title = status === 413 ? "Anfrage zu groß" : status === 415 ? "Medientyp nicht unterstützt" : "Ungültige Anfrage";
+    return htmlResponse(errorPage(message, { title }), status);
+  }
+  const error = status === 413 ? "request_too_large" : status === 415 ? "unsupported_media_type" : "invalid_request";
+  return jsonResponse(status, { error, error_description: message });
+}
+
+// Liest den Request-Body streambasiert und bricht beim Überschreiten des Limits
+// sofort ab (auch ohne Content-Length / bei gelogenem Content-Length).
+async function readBoundedBytes(request, maxBytes) {
+  const declared = request.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (!Number.isFinite(length) || length < 0 || !Number.isInteger(length)) {
+      return { ok: false, status: 400, message: "Ungültige Content-Length." };
+    }
+    if (length > maxBytes) {
+      try {
+        await request.body?.cancel();
+      } catch {
+        // Body bereits geschlossen.
+      }
+      return { ok: false, status: 413, message: "Anfrage ist zu groß." };
+    }
+  }
+  if (!request.body) return { ok: true, bytes: new Uint8Array(0) };
+  const reader = request.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, status: 413, message: "Anfrage ist zu groß." };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return { ok: false, status: 400, message: "Anfrage konnte nicht gelesen werden." };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes };
+}
+
+function rebuildRequestWithBody(request, bytes) {
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  headers.delete("transfer-encoding");
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: bytes,
+  });
+}
+
+async function preflightMcpRequest(request) {
+  const method = request.method.toUpperCase();
+  if (!["POST", "PUT", "PATCH"].includes(method)) return { ok: true, request };
+  const pathname = new URL(request.url).pathname;
+  const kind = expectedContentKind(pathname);
+  if (kind && !contentTypeAllowed(kind, request.headers.get("content-type"))) {
+    return {
+      ok: false,
+      response: preflightError(pathname, 415, "Content-Type wird nicht unterstützt."),
+    };
+  }
+  const limit = bodyLimitForPath(pathname);
+  const read = await readBoundedBytes(request, limit);
+  if (!read.ok) return { ok: false, response: preflightError(pathname, read.status, read.message) };
+  const rebuilt = rebuildRequestWithBody(request, read.bytes);
+  let parsedBody;
+  if (kind === "json" || kind === "oauth_token") {
+    const mediaType = String(request.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+    if (mediaType === "application/json") {
+      try {
+        const text = new TextDecoder().decode(read.bytes);
+        parsedBody = text.trim() ? JSON.parse(text) : null;
+      } catch {
+        parsedBody = undefined;
+      }
+    }
+  }
+  parsedBodyCache.set(rebuilt, parsedBody);
+  return { ok: true, request: rebuilt };
+}
 
 export function isMcpPath(pathname) {
   return OAUTH_PATH_PREFIXES.some((prefix) => (prefix.endsWith("/") || prefix.endsWith("-") ? pathname.startsWith(prefix) : pathname === prefix || pathname.startsWith(`${prefix}/`)));
@@ -130,6 +259,7 @@ async function activeAdminFor(env, email, nowMs = Date.now()) {
 }
 
 async function signAuthCookie(env, email, nowMs) {
+  if (!isStrongEnoughSecret(env.SESSION_SECRET || "")) throw new Error("SESSION_SECRET missing");
   const payload = Buffer.from(
     JSON.stringify({ e: normalizeEmail(email), exp: Math.floor(nowMs / 1000) + AUTH_TTL_SECONDS, n: randomToken(8) }),
   ).toString("base64url");
@@ -138,6 +268,7 @@ async function signAuthCookie(env, email, nowMs) {
 }
 
 async function verifyAuthCookie(env, request, options) {
+  if (!isStrongEnoughSecret(env.SESSION_SECRET || "")) return "";
   const cookie = parseCookies(request.headers.get("cookie") || "")[AUTH_COOKIE];
   if (!cookie || !cookie.includes(".")) return "";
   const [payload, signature] = cookie.split(".");
@@ -288,11 +419,9 @@ function consentPage({ details, handle, email, scopes }) {
 }
 
 async function readLimitedForm(request, maxBytes = 8 * 1024) {
-  const length = Number(request.headers.get("content-length") || 0);
-  if (Number.isFinite(length) && length > maxBytes) return null;
-  const text = await request.text();
-  if (new TextEncoder().encode(text).length > maxBytes) return null;
-  return new URLSearchParams(text);
+  const read = await readBoundedBytes(request, maxBytes);
+  if (!read.ok) return null;
+  return new URLSearchParams(new TextDecoder().decode(read.bytes));
 }
 
 export function buildOAuthProviderOptions({ env, baseUrl, options = {} }) {
@@ -312,29 +441,28 @@ export function buildOAuthProviderOptions({ env, baseUrl, options = {} }) {
           if (!tokenScopes.includes("mcp:read")) {
             return insufficientScope(ctx.auth, ["mcp:read"]);
           }
-          // Schreibwerkzeuge benötigen ihren expliziten Scope; bei fehlendem Scope
-          // antwortet der Resource Server mit einem MCP-Step-up-Challenge.
-          if (request.method === "POST") {
-            const declared = Number(request.headers.get("content-length") || 0);
-            if (Number.isFinite(declared) && declared > 65536) {
-              return jsonResponse(413, { error: "request_too_large" });
+          // Body wurde in handleMcpRoute bereits streambasiert auf 64 KB begrenzt
+          // und (falls JSON) einmal geparst; kein clone/tee mehr nötig.
+          let sdkRequest = request;
+          let parsedBody = parsedBodyCache.get(request);
+          if (parsedBody === undefined) {
+            const read = await readBoundedBytes(request, BODY_LIMIT_MCP);
+            if (!read.ok) return jsonResponse(read.status, { error: read.status === 413 ? "request_too_large" : "invalid_request" });
+            sdkRequest = rebuildRequestWithBody(request, read.bytes);
+            try {
+              const text = new TextDecoder().decode(read.bytes);
+              parsedBody = text.trim() ? JSON.parse(text) : null;
+            } catch {
+              parsedBody = undefined;
             }
-            const contentType = String(request.headers.get("content-type") || "").toLowerCase();
-            if (contentType.startsWith("application/json")) {
-              let body;
-              try {
-                const text = await request.clone().text();
-                if (new TextEncoder().encode(text).length > 65536) return jsonResponse(413, { error: "request_too_large" });
-                body = text.trim() ? JSON.parse(text) : null;
-              } catch {
-                body = null;
-              }
-              if (body && typeof body === "object" && body.method === "tools/call" && typeof body.params?.name === "string") {
-                const required = scopeForTool(body.params.name);
-                if (required && !tokenScopes.includes(required)) {
-                  const needed = [...new Set(["mcp:read", required])];
-                  return insufficientScope(ctx.auth, needed);
-                }
+          }
+          if (request.method === "POST" && parsedBody && typeof parsedBody === "object") {
+            const messages = Array.isArray(parsedBody) ? parsedBody : [parsedBody];
+            for (const message of messages) {
+              if (!message || typeof message !== "object" || message.method !== "tools/call") continue;
+              const required = scopeForTool(message.params?.name);
+              if (required && !tokenScopes.includes(required)) {
+                return insufficientScope(ctx.auth, [...new Set(["mcp:read", required])]);
               }
             }
           }
@@ -352,7 +480,7 @@ export function buildOAuthProviderOptions({ env, baseUrl, options = {} }) {
               onerror() {},
             },
           );
-          return handler.fetch(request, {
+          return handler.fetch(sdkRequest, {
             authInfo: {
               token: "",
               clientId: ctx.auth.clientId,
@@ -360,6 +488,7 @@ export function buildOAuthProviderOptions({ env, baseUrl, options = {} }) {
               expiresAt: ctx.auth.expiresAt,
               extra: { email },
             },
+            ...(parsedBody !== undefined ? { parsedBody } : {}),
           });
         } catch {
           return jsonResponse(500, { error: "mcp_internal_error" });
@@ -539,7 +668,7 @@ async function adminRequestCode(request, env, { baseUrl, options }) {
   const code = randomNumericCode(6);
   const codeHash = await hashInviteCode(code, env.CODE_PEPPER || "");
   const expiresAt = new Date(now() + OTP_MINUTES * 60 * 1000).toISOString();
-  await createLoginCode(env.DB, { email, codeHash, expiresAt }, now());
+  await createLoginCode(env.DB, { email, codeHash, expiresAt, purpose: "mcp_admin" }, now());
   const event = await getEvent(env.DB);
   const sent = await sendLoginCodeEmail(env, { to: email, code, event, appOrigin: baseUrl, kind: "mcp_admin" });
   if (!sent.ok) {
@@ -582,10 +711,10 @@ async function adminVerifyCode(request, env, { baseUrl, options }) {
     );
   }
   const admin = await activeAdminFor(env, email, now());
-  const candidates = admin ? await findActiveLoginCodes(env.DB, email, now()) : [];
+  const candidates = admin ? await findActiveLoginCodes(env.DB, email, now(), "mcp_admin") : [];
   for (const candidate of candidates) {
     if (!(await verifyInviteCode(code, candidate.code_hash, env.CODE_PEPPER || ""))) continue;
-    if (!(await consumeLoginCode(env.DB, candidate.id, now()))) continue;
+    if (!(await consumeLoginCode(env.DB, candidate.id, now(), "mcp_admin"))) continue;
     const fresh = await activeAdminFor(env, email, now());
     if (!fresh) {
       return htmlResponse(codeEntryPage({ email, returnTo, baseUrl, error: "Dieses Konto hat keine aktiven Adminrechte mehr." }), 403);
@@ -613,19 +742,30 @@ async function adminVerifyCode(request, env, { baseUrl, options }) {
 export async function handleMcpRoute(request, env, ctx = {}, options = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname;
-  if (!env || !env.DB) return jsonResponse(503, { error: "mcp_unavailable" });
+  // Fail closed VOR dem Provider: ohne starke Secrets (gleicher Validator wie app.mjs)
+  // werden weder OAuth-Cookies signiert noch OTP-Codes geprüft noch Tokens ausgegeben.
+  if (!env || !env.DB || !mcpSecretsConfigured(env)) {
+    if (pathname === "/mcp" || pathname.startsWith("/mcp/") || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/")) {
+      return jsonResponse(503, { error: "mcp_not_configured" });
+    }
+    return htmlResponse(errorPage("Der KI-/MCP-Zugang ist nicht sicher konfiguriert (Secrets fehlen oder sind zu schwach).", { title: "Nicht konfiguriert" }), 503);
+  }
   if (!env.OAUTH_KV) {
-    if (pathname.startsWith("/api") || pathname === "/mcp") return jsonResponse(503, { error: "mcp_not_configured" });
+    if (pathname === "/mcp" || pathname.startsWith("/mcp/") || pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/")) {
+      return jsonResponse(503, { error: "mcp_not_configured" });
+    }
     return htmlResponse(errorPage("Der KI-/MCP-Zugang ist in dieser Umgebung noch nicht aktiviert.", { title: "Noch nicht aktiviert" }), 503);
   }
+  const preflight = await preflightMcpRequest(request);
+  if (!preflight.ok) return preflight.response;
   const baseUrl = mcpBaseUrl(env, request.url);
   const provider = getProvider(env, baseUrl, options);
   const executionCtx = ctx && typeof ctx.waitUntil === "function" ? ctx : { waitUntil() {}, passThroughOnException() {} };
-  return provider.fetch(request, env, executionCtx);
+  return provider.fetch(preflight.request, env, executionCtx);
 }
 
 export function isMcpConfigured(env) {
-  return Boolean(env && env.OAUTH_KV && env.DB);
+  return Boolean(env && env.OAUTH_KV && env.DB && mcpSecretsConfigured(env));
 }
 
 export async function getMcpAdminStatus({ env, requestUrl, actor }) {
@@ -644,7 +784,12 @@ export async function getMcpAdminStatus({ env, requestUrl, actor }) {
     grants: [],
   };
   if (!isMcpConfigured(env)) {
-    return { ...base, available: false, reason: "OAUTH_KV binding not configured", role: null };
+    return {
+      ...base,
+      available: false,
+      reason: !mcpSecretsConfigured(env) ? "secrets_missing_or_weak" : "OAUTH_KV binding not configured",
+      role: null,
+    };
   }
   const admin = await activeAdminFor(env, actor);
   if (!admin) return { ...base, available: false, reason: "admin_inactive" };

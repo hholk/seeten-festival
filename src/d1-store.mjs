@@ -89,17 +89,23 @@ export async function getEvent(db) {
   merged.mealTimes = normalizeMealTimes(stored.mealTimes) || { ...DEFAULT_EVENT.mealTimes };
   delete merged.price;
   delete merged.capacity;
+  delete merged.revision;
   return merged;
 }
 
-export async function saveEvent(db, patch, nowMs = Date.now()) {
-  const current = await getEvent(db);
+export async function getEventRevision(db) {
+  const stored = (await getSetting(db, "event", {})) || {};
+  const revision = Number(stored.revision);
+  return Number.isSafeInteger(revision) && revision >= 1 ? revision : 1;
+}
+
+function buildNextEvent(current, patch) {
   const pick = (key, maxLength) => {
     if (patch[key] === undefined) return current[key];
     const value = sanitizeText(patch[key], maxLength);
     return value || current[key];
   };
-  const next = {
+  return {
     name: pick("name", 80),
     claim: pick("claim", 120),
     description: pick("description", 600),
@@ -114,8 +120,42 @@ export async function saveEvent(db, patch, nowMs = Date.now()) {
     privateInfo: String(patch.privateInfo ?? current.privateInfo ?? "").slice(0, 4000),
     contactEmail: normalizeEmail(patch.contactEmail ?? current.contactEmail),
   };
-  await setSetting(db, "event", next, nowMs);
+}
+
+export async function saveEvent(db, patch, nowMs = Date.now()) {
+  const current = await getEvent(db);
+  const next = buildNextEvent(current, patch);
+  const revision = (await getEventRevision(db)) + 1;
+  await setSetting(db, "event", { ...next, revision }, nowMs);
   return next;
+}
+
+// Atomarer CAS für Event-Änderungen: erwartete Revision wird in derselben
+// SQL-Anweisung geprüft, die schreibt; parallele Änderungen können nicht clobbern.
+export async function updateEventCas(db, patch, expectedRevision, nowMs = Date.now()) {
+  const expected = Number(expectedRevision);
+  if (!Number.isSafeInteger(expected) || expected < 1) {
+    return { ok: false, conflict: false, error: "Ungültige Revision." };
+  }
+  const current = await getEvent(db);
+  const currentRevision = await getEventRevision(db);
+  if (!Number.isSafeInteger(currentRevision) || currentRevision < 1) {
+    return { ok: false, conflict: true, currentRevision: null, current: await getEvent(db) };
+  }
+  const next = buildNextEvent(current, patch);
+  const nextRevision = currentRevision + 1;
+  const result = await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at) VALUES ('event', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE COALESCE(json_extract(settings.value, '$.revision'), 1) = ?`,
+    )
+    .bind(JSON.stringify({ ...next, revision: nextRevision }), nowIso(nowMs), expected)
+    .run();
+  if (Number(result?.meta?.changes || 0) !== 1) {
+    return { ok: false, conflict: true, currentRevision: await getEventRevision(db), current: await getEvent(db) };
+  }
+  return { ok: true, event: next, revision: nextRevision };
 }
 
 export async function ensureOwner(db, email, nowMs = Date.now()) {
@@ -269,41 +309,52 @@ export async function deleteInvitation(db, id) {
   await db.prepare("DELETE FROM invitations WHERE id = ?").bind(id).run();
 }
 
-export async function createLoginCode(db, { email, codeHash, expiresAt }, nowMs = Date.now()) {
+const LOGIN_CODE_PURPOSES = new Set(["guest", "mcp_admin"]);
+
+function normalizeLoginCodePurpose(purpose) {
+  return LOGIN_CODE_PURPOSES.has(purpose) ? purpose : "guest";
+}
+
+export async function createLoginCode(db, { email, codeHash, expiresAt, purpose = "guest" }, nowMs = Date.now()) {
   const normalized = normalizeEmail(email);
+  const codePurpose = normalizeLoginCodePurpose(purpose);
   const now = nowIso(nowMs);
   const id = crypto.randomUUID();
-  // Atomar in einer D1-Batch-Transaktion: alte Codes aufräumen, übrige
-  // entwerten und den neuen Code anlegen, damit parallele Anfragen niemals
-  // zwei gleichzeitig aktive Codes hinterlassen.
+  // Atomar in einer D1-Batch-Transaktion: alte Codes desselben Zwecks aufräumen,
+  // übrige desselben Zwecks entwerten und den neuen Code anlegen. Codes für
+  // andere Zwecke (Gast vs. Admin-MCP) bleiben unberührt und sind nicht nutzbar.
   await runStatements(db, [
     db
-      .prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)")
-      .bind(normalized, now),
-    db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized),
+      .prepare("DELETE FROM login_codes WHERE email = ? AND purpose = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)")
+      .bind(normalized, codePurpose, now),
     db
-      .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
-      .bind(id, normalized, codeHash, expiresAt, now),
+      .prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND purpose = ? AND consumed_at IS NULL")
+      .bind(now, normalized, codePurpose),
+    db
+      .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at, purpose) VALUES (?, ?, ?, ?, NULL, ?, ?)")
+      .bind(id, normalized, codeHash, expiresAt, now, codePurpose),
   ]);
   return id;
 }
 
-export async function findActiveLoginCodes(db, email, nowMs = Date.now()) {
+export async function findActiveLoginCodes(db, email, nowMs = Date.now(), purpose = "guest") {
   const normalized = normalizeEmail(email);
+  const codePurpose = normalizeLoginCodePurpose(purpose);
   const now = nowIso(nowMs);
   const { results } = await db
     .prepare(
-      "SELECT id, email, code_hash, expires_at FROM login_codes WHERE email = ? AND consumed_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 5",
+      "SELECT id, email, code_hash, expires_at, purpose FROM login_codes WHERE email = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 5",
     )
-    .bind(normalized, now)
+    .bind(normalized, codePurpose, now)
     .all();
   return results || [];
 }
 
-export async function consumeLoginCode(db, id, nowMs = Date.now()) {
+export async function consumeLoginCode(db, id, nowMs = Date.now(), purpose = "guest") {
+  const codePurpose = normalizeLoginCodePurpose(purpose);
   const result = await db
-    .prepare("UPDATE login_codes SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL")
-    .bind(nowIso(nowMs), id)
+    .prepare("UPDATE login_codes SET consumed_at = ? WHERE id = ? AND purpose = ? AND consumed_at IS NULL")
+    .bind(nowIso(nowMs), id, codePurpose)
     .run();
   return Boolean(result?.meta?.changes === 1);
 }
@@ -449,6 +500,30 @@ export async function getContentBlocks(db) {
     .prepare("SELECT content_key, value_html, updated_by, updated_at FROM content_blocks ORDER BY content_key")
     .all();
   return results || [];
+}
+
+// Atomarer CAS für einen Inhaltsbaustein gegen die öffentliche Revision.
+// Der AFTER-UPDATE-Trigger erhöht public_revision nur bei tatsächlicher Änderung;
+// bei abweichender Revision schreibt die Anweisung 0 Zeilen (kein Clobber).
+export async function updateContentBlockCas(db, key, html, expectedRevision, actorEmail, nowMs = Date.now()) {
+  const expected = String(expectedRevision ?? "");
+  if (!/^\d+$/.test(expected)) return { ok: false, conflict: false, error: "Ungültige Revision." };
+  const now = nowIso(nowMs);
+  const result = await db
+    .prepare(
+      `INSERT INTO content_blocks (content_key, value_html, updated_by, updated_at)
+       SELECT ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM public_revision WHERE id = 1 AND CAST(revision AS TEXT) = ?)
+       ON CONFLICT(content_key) DO UPDATE SET
+         value_html = excluded.value_html, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+       WHERE EXISTS (SELECT 1 FROM public_revision WHERE id = 1 AND CAST(revision AS TEXT) = ?)`,
+    )
+    .bind(key, html, normalizeEmail(actorEmail), now, expected, expected)
+    .run();
+  if (Number(result?.meta?.changes || 0) !== 1) {
+    return { ok: false, conflict: true, currentRevision: await getPublicRevision(db), error: "Öffentliche Inhalte wurden zwischenzeitlich geändert." };
+  }
+  return { ok: true, content: html, revision: await getPublicRevision(db) };
 }
 
 export async function saveContentBlocks(db, updates, actorEmail, nowMs = Date.now()) {
@@ -915,7 +990,7 @@ function normalizeTodoInput(patch, current = null) {
   };
 }
 
-export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
+export async function createTodo(db, patch, actorEmail, nowMs = Date.now(), idempotency = null) {
   const normalized = normalizeTodoInput(patch);
   if (!normalized.ok) return normalized;
   const listId = normalized.todo.status;
@@ -938,7 +1013,17 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
 
   // Atomarer Batch: Karte einfügen, Reihenfolge set-basiert über json_each
   // schreiben, Checkliste anlegen und Positionen deterministisch normalisieren.
-  const statements = [
+  const statements = [];
+  if (idempotency) {
+    statements.push(
+      db
+        .prepare(
+          "INSERT INTO mcp_idempotency (actor, key_hash, tool, target_id, intent_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(idempotency.actor, idempotency.keyHash, idempotency.tool, id, idempotency.intentHash, now),
+    );
+  }
+  statements.push(
     db
       .prepare(
         `INSERT INTO todos (id, title, assignee, due_date, status, details, priority, labels, position, revision, created_by, created_at, updated_at)
@@ -958,6 +1043,8 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
         now,
         now,
       ),
+  );
+  statements.push(
     db
       .prepare(
         `UPDATE todos
@@ -971,7 +1058,7 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
       )
       .bind(JSON.stringify(finalOrder), listId, JSON.stringify(finalOrder), JSON.stringify(finalOrder)),
     normalizeTodosStatement(db, listId),
-  ];
+  );
   checklist.items.forEach((item, index) => {
     statements.push(
       db
@@ -985,8 +1072,12 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
   try {
     await runStatements(db, statements);
   } catch (error) {
-    if (String(error?.message || "").includes("todo_list_missing")) {
+    const message = String(error?.message || "");
+    if (message.includes("todo_list_missing")) {
       return { ok: false, error: "Liste nicht gefunden." };
+    }
+    if (idempotency && /mcp_idempotency|UNIQUE constraint failed|PRIMARY KEY/i.test(message)) {
+      return { ok: false, idempotencyConflict: true, error: "Idempotenzschlüssel bereits verwendet." };
     }
     throw error;
   }
@@ -1174,7 +1265,7 @@ export async function deleteTodo(db, id) {
 // Todo-Listen
 // ---------------------------------------------------------------------------
 
-export async function createTodoList(db, patch, nowMs = Date.now()) {
+export async function createTodoList(db, patch, nowMs = Date.now(), idempotency = null) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
     return { ok: false, error: "Ungültige Listendaten." };
   }
@@ -1196,7 +1287,17 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
   const activeOrder = activeLists.map((list) => list.id);
   activeOrder.splice(position, 0, id);
   const order = [...activeOrder, ...allLists.filter((list) => list.archived_at).map((list) => list.id)];
-  await runStatements(db, [
+  const statements = [];
+  if (idempotency) {
+    statements.push(
+      db
+        .prepare(
+          "INSERT INTO mcp_idempotency (actor, key_hash, tool, target_id, intent_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(idempotency.actor, idempotency.keyHash, idempotency.tool, id, idempotency.intentHash, now),
+    );
+  }
+  statements.push(
     db
       .prepare("INSERT INTO todo_lists (id, title, position, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)")
       .bind(id, title, position, now, now),
@@ -1213,7 +1314,16 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
       )
       .bind(JSON.stringify(order), JSON.stringify(order), JSON.stringify(order)),
     normalizeListsStatement(db),
-  ]);
+  );
+  try {
+    await runStatements(db, statements);
+  } catch (error) {
+    const message = String(error?.message || "");
+    if (idempotency && /mcp_idempotency|UNIQUE constraint failed|PRIMARY KEY/i.test(message)) {
+      return { ok: false, idempotencyConflict: true, error: "Idempotenzschlüssel bereits verwendet." };
+    }
+    throw error;
+  }
   return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
 }
 
