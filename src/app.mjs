@@ -1054,16 +1054,25 @@ export async function handleApiRequest(request, env, options = {}) {
       let batchUnknown = 0;
       let batchSkipped = 0;
       const failures = [];
-      const persistOutcome = async (update) => {
-        await markNewsletterRecipients(db, campaignId, claimId, [update], nowMs);
+      const persistOutcome = async (update, atMs = now()) => {
+        const results = await markNewsletterRecipients(db, campaignId, claimId, [update], atMs);
+        return Number(results?.[0]?.meta?.changes || 0) === 1;
       };
       // Jeder Empfänger wird unmittelbar vor dem tatsächlichen Provider-Aufruf
       // frisch autorisiert (Claim, Kampagne/Actor, Opt-in/Revocation, aktuelle
-      // Adresse). Outcomes werden sofort persistiert.
+      // Adresse, frische Uhrzeit). Outcomes werden sofort persistiert.
       for (const claimed of claimedRows) {
         let auth;
         try {
-          auth = await getNewsletterSendAuthorization(db, campaignId, claimed.invitation_id, claimId, actor, nowMs);
+          auth = await getNewsletterSendAuthorization(
+            db,
+            campaignId,
+            claimed.invitation_id,
+            claimId,
+            actor,
+            now(),
+            claimed.email,
+          );
         } catch {
           auth = { status: "transient" };
         }
@@ -1080,8 +1089,9 @@ export async function handleApiRequest(request, env, options = {}) {
           continue;
         }
         if (auth.status === "ineligible") {
-          batchSkipped += 1;
-          await persistOutcome({ invitation_id: claimed.invitation_id, status: "skipped", error: auth.reason });
+          const changed = await persistOutcome({ invitation_id: claimed.invitation_id, status: "skipped", error: auth.reason });
+          if (changed) batchSkipped += 1;
+          else batchUnknown += 1; // Claim inzwischen verloren → tatsächlicher State ist unknown.
           continue;
         }
         // Frische Adresse/Name verwenden, niemals den beim Claim gecachten Stand.
@@ -1103,8 +1113,19 @@ export async function handleApiRequest(request, env, options = {}) {
             batchSize: 1,
           });
           if (result.sent === 1 && !(result.failures || []).length) {
-            batchSent += 1;
-            await persistOutcome({ invitation_id: claimed.invitation_id, status: "sent" });
+            const changed = await persistOutcome({ invitation_id: claimed.invitation_id, status: "sent" }, now());
+            if (changed) {
+              batchSent += 1;
+            } else {
+              // Zustellung passiert, aber Claim war bei der Bestätigung nicht mehr aktiv:
+              // konservativ unknown, niemals erneut senden.
+              batchUnknown += 1;
+              failures.push({
+                to: recipient.email,
+                error: "Zustellung bestätigt, Claim aber nicht mehr aktiv (unknown)",
+                status: "unknown",
+              });
+            }
             continue;
           }
           failure = (result.failures || [])[0] || { error: "Versand nicht bestätigt", definitive: false };
@@ -1115,19 +1136,35 @@ export async function handleApiRequest(request, env, options = {}) {
         // Timeouts/Netz/5xx/fehlende Bestätigung bleiben konservativ "unknown".
         const errorText = String(failure.error || "Versand fehlgeschlagen");
         if (failure.definitive === true) {
-          batchFailed += 1;
-          await persistOutcome({ invitation_id: claimed.invitation_id, status: "failed", error: errorText });
-          failures.push({ to: recipient.email, error: errorText, status: "failed" });
+          const changed = await persistOutcome(
+            { invitation_id: claimed.invitation_id, status: "failed", error: errorText },
+            now(),
+          );
+          if (changed) {
+            batchFailed += 1;
+            failures.push({ to: recipient.email, error: errorText, status: "failed" });
+          } else {
+            batchUnknown += 1;
+            failures.push({
+              to: recipient.email,
+              error: `${errorText} (Claim nicht mehr aktiv, unknown)`,
+              status: "unknown",
+            });
+          }
         } else {
           batchUnknown += 1;
-          await persistOutcome({ invitation_id: claimed.invitation_id, status: "unknown", error: errorText });
+          await persistOutcome({ invitation_id: claimed.invitation_id, status: "unknown", error: errorText }, now());
           failures.push({ to: recipient.email, error: errorText, status: "unknown" });
         }
       }
 
       const state = await getNewsletterCampaignState(db, campaignId);
+      const finishMs = now();
       if (state.done && !state.completedAt) {
-        await db.prepare("UPDATE newsletter_campaigns SET completed_at = ?, updated_at = ? WHERE id = ?").bind(nowIso(nowMs), nowIso(nowMs), campaignId).run();
+        await db
+          .prepare("UPDATE newsletter_campaigns SET completed_at = ?, updated_at = ? WHERE id = ?")
+          .bind(nowIso(finishMs), nowIso(finishMs), campaignId)
+          .run();
       }
 
       const storedHtml = buildNewsletterEmail({ subject, text, html, eventName, appOrigin }).html;
@@ -1145,7 +1182,7 @@ export async function handleApiRequest(request, env, options = {}) {
           provider,
           sentBy: actor,
         },
-        nowMs,
+        finishMs,
       );
       const hasProblems = batchFailed + batchUnknown > 0;
       await logAudit(
@@ -1153,7 +1190,7 @@ export async function handleApiRequest(request, env, options = {}) {
         actor,
         hasProblems ? "newsletter_sent_with_errors" : "newsletter_sent",
         `${campaignId}:${state.processed}/${state.total}:${batchSent}/${claimedRows.length}`,
-        nowMs,
+        finishMs,
       );
       const responseBody = {
         ok: batchSent > 0 && !hasProblems,
@@ -1176,7 +1213,7 @@ export async function handleApiRequest(request, env, options = {}) {
         done: state.done,
         counts: state.counts,
       };
-      await completeNewsletterRequest(db, idempotencyKey, responseBody, nowMs);
+      await completeNewsletterRequest(db, idempotencyKey, responseBody, finishMs);
       return jsonResponse(200, responseBody);
     }
 

@@ -664,7 +664,7 @@ test("Todo B2: CAS-Loser verändert weder Checkliste noch Positionen; Geschwiste
   }
 });
 
-test("Newsletter B1: geänderte E-Mail zwischen Claim und Send wird frisch verwendet", async () => {
+test("Newsletter B1: geänderte E-Mail zwischen Claim und Send wird konservativ übersprungen", async () => {
   const { verifier, pair } = createVerifier();
   const delivered = [];
   let h;
@@ -695,8 +695,12 @@ test("Newsletter B1: geänderte E-Mail zwischen Claim und Send wird frisch verwe
       },
     });
     assert.equal(res.status, 200, JSON.stringify(res.data));
-    assert.deepEqual(delivered.map((m) => m.to), ["first@example.com", "changed-second@example.com"]);
-    assert.equal(res.data.sent, 2);
+    assert.deepEqual(delivered.map((m) => m.to), ["first@example.com"]);
+    assert.equal(res.data.sent, 1);
+    assert.equal(res.data.skipped, 1);
+    assert.equal(res.data.counts.sent, 1);
+    assert.equal(res.data.counts.skipped, 1);
+    assert.equal(res.data.done, true);
   } finally {
     await h.close();
   }
@@ -817,6 +821,184 @@ test("Todo B2: paralleles Löschen derselben Liste ist deterministisch ohne Wais
     assert.notEqual(todos.data.todos[0].status, list.data.list.id);
     const lists = await request(h.base, "/admin/api/todos", { headers: owner });
     assert.equal(lists.data.lists.some((l) => l.id === list.data.list.id), false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Todo B2: paralleles Löschen verschiedener Listen hinterlässt keine Waisen und mindestens eine Liste", async () => {
+  const { deleteTodoList, listTodos, listTodoLists } = await import("../src/d1-store.mjs");
+  const db = openSqliteD1(":memory:");
+  try {
+    // done löschen, dann je eine Karte in open/doing anlegen.
+    const delDone = await deleteTodoList(db, "done", 1000);
+    assert.equal(delDone.ok, true);
+    await createTodo(db, { title: "A", status: "open" }, "a@example.test", 1001);
+    await createTodo(db, { title: "B", status: "doing" }, "a@example.test", 1002);
+
+    const [d1, d2] = await Promise.all([
+      deleteTodoList(db, "open", 2000),
+      deleteTodoList(db, "doing", 2000),
+    ]);
+    const outcomes = [d1, d2];
+    assert.equal(outcomes.filter((r) => r.ok).length, 1, "genau ein Delete darf die letzte Liste schützen");
+    assert.equal(outcomes.filter((r) => !r.ok && r.error.includes("Mindestens eine Liste")).length, 1);
+    const lists = await listTodoLists(db);
+    assert.equal(lists.length, 1, "genau eine Liste muss übrig bleiben");
+    const todos = await listTodos(db);
+    assert.equal(todos.length, 2);
+    for (const todo of todos) {
+      assert.ok(lists.some((l) => l.id === todo.status), `Waise ${todo.id} in ${todo.status}`);
+    }
+    const orphans = db.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM todos WHERE status NOT IN (SELECT id FROM todo_lists)")
+      .get().n;
+    assert.equal(Number(orphans), 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("Todo B2: paralleles Löschen der letzten zwei Listen lässt genau eine bestehen (400)", async () => {
+  const { verifier, pair } = createVerifier();
+  const h = await makeHarness({ cfVerifier: verifier });
+  try {
+    const owner = ownerHeaders(pair);
+    // Nur noch zwei Listen: doing + done löschen, open bleibt.
+    assert.equal((await request(h.base, "/admin/api/todo-lists/open", { method: "DELETE", headers: owner })).status, 200);
+    const [d1, d2] = await Promise.all([
+      request(h.base, "/admin/api/todo-lists/doing", { method: "DELETE", headers: owner }),
+      request(h.base, "/admin/api/todo-lists/done", { method: "DELETE", headers: owner }),
+    ]);
+    const statuses = [d1.status, d2.status].sort();
+    assert.deepEqual(statuses, [200, 400]);
+    const list = await request(h.base, "/admin/api/todos", { headers: owner });
+    assert.equal(list.data.lists.length, 1);
+    const orphans = h.server.appDb.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM todos WHERE status NOT IN (SELECT id FROM todo_lists)")
+      .get().n;
+    assert.equal(Number(orphans), 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Todo B2: Create/Move in eine parallel gelöschte Liste wird atomar abgelehnt", async () => {
+  const { deleteTodoList, createTodo, updateTodo, listTodos, listTodoLists } = await import("../src/d1-store.mjs");
+  const db = openSqliteD1(":memory:");
+  try {
+    const created = await createTodo(db, { title: "Bleibt", status: "open" }, "a@example.test", 1000);
+    const card = await createTodo(db, { title: "Wandert", status: "doing" }, "a@example.test", 1001);
+    // "doing" löschen; gleichzeitig Karte nach "doing" verschieben und neue Karte anlegen.
+    const results = await Promise.all([
+      deleteTodoList(db, "doing", 2000),
+      createTodo(db, { title: "Neu", status: "doing" }, "a@example.test", 2000),
+      updateTodo(db, created.todo.id, { status: "doing" }, 2000),
+    ]);
+    const afterLists = await listTodoLists(db);
+    const afterTodos = await listTodos(db);
+    for (const todo of afterTodos) {
+      assert.ok(afterLists.some((l) => l.id === todo.status), `Waise ${todo.title} in ${todo.status}`);
+    }
+    // Mindestens einer der Schreibversuche muss sauber abgelehnt worden sein.
+    assert.ok(results.slice(1).some((r) => !r.ok), "Create/Move in gelöschte Liste darf nicht still erfolgreich sein");
+    const orphans = db.sqlite
+      .prepare("SELECT COUNT(*) AS n FROM todos WHERE status NOT IN (SELECT id FROM todo_lists)")
+      .get().n;
+    assert.equal(Number(orphans), 0);
+    assert.ok(card.todo.id);
+  } finally {
+    db.close();
+  }
+});
+
+test("Newsletter B1: frische Uhrzeit pro Empfänger beendet Lease auch ohne parallelen Cleanup", async () => {
+  const { verifier, pair } = createVerifier();
+  const delivered = [];
+  let currentMs = 1_800_000_000_000;
+  let h;
+  h = await makeHarness({
+    cfVerifier: verifier,
+    now: () => currentMs,
+    sendMail: async (mail) => {
+      delivered.push(mail);
+      if (mail.to === "first@example.com") currentMs += 11 * 60 * 1000;
+    },
+  });
+  try {
+    const owner = ownerHeaders(pair);
+    await seedInvitations(h, owner, ["first@example.com", "second@example.com"]);
+    const res = await request(h.base, "/admin/api/newsletter/send", {
+      method: "POST",
+      headers: owner,
+      body: {
+        subject: "Lease",
+        text: "Text",
+        audience: "all",
+        campaignId: "camp-lease",
+        idempotencyKey: "camp-lease:start",
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.deepEqual(delivered.map((m) => m.to), ["first@example.com"]);
+    assert.equal(res.data.sent, 1);
+    assert.equal(res.data.unknown, 1);
+    assert.equal(res.data.counts.sent, 1);
+    assert.equal(res.data.counts.unknown, 1);
+    assert.equal(res.data.done, true);
+  } finally {
+    await h.close();
+  }
+});
+
+test("Newsletter B1: Claimverlust während Provider-Rückgabe ergibt konservativ unknown statt falschem sent/Resend", async () => {
+  const { verifier, pair } = createVerifier();
+  const delivered = [];
+  let h;
+  h = await makeHarness({
+    cfVerifier: verifier,
+    sendMail: async (mail) => {
+      delivered.push(mail);
+      h.server.appDb
+        .prepare(
+          "UPDATE newsletter_campaign_recipients SET status = 'unknown', claim_id = NULL, error = 'claim_expired' WHERE invitation_id = (SELECT id FROM invitations WHERE email = ?)",
+        )
+        .bind(mail.to)
+        .run();
+    },
+  });
+  try {
+    const owner = ownerHeaders(pair);
+    await seedInvitations(h, owner, ["lost@example.com"]);
+    const res = await request(h.base, "/admin/api/newsletter/send", {
+      method: "POST",
+      headers: owner,
+      body: {
+        subject: "Claimverlust",
+        text: "Text",
+        audience: "all",
+        campaignId: "camp-lost",
+        idempotencyKey: "camp-lost:start",
+      },
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.data));
+    assert.equal(delivered.length, 1);
+    assert.equal(res.data.sent, 0);
+    assert.equal(res.data.unknown, 1);
+    assert.equal(res.data.counts.sent, 0);
+    assert.equal(res.data.counts.unknown, 1);
+    assert.equal(res.data.done, true);
+    const audit = await request(h.base, "/admin/api/audit", { headers: owner });
+    const entry = audit.data.audit.find((a) => String(a.target || "").startsWith("camp-lost:"));
+    assert.equal(entry.action, "newsletter_sent_with_errors");
+    const cont = await request(h.base, "/admin/api/newsletter/continue", {
+      method: "POST",
+      headers: owner,
+      body: { campaignId: "camp-lost", idempotencyKey: "camp-lost:1" },
+    });
+    assert.equal(cont.status, 200);
+    assert.equal(cont.data.batchTotal, 0);
+    assert.equal(delivered.length, 1, "unknown darf nie blind erneut gesendet werden");
   } finally {
     await h.close();
   }

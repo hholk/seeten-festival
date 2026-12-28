@@ -1067,7 +1067,10 @@ test("Migration 0004 erhält bestehende Todo-Karten und entfernt den Status-CHEC
     assert.equal(rows[1].status, "done");
     assert.equal(rows[1].due_date, "2026-02-01");
 
-    // Neuer Status ist jetzt ohne CHECK erlaubt und bestehende Karten sind unverändert.
+    // Neuer Status ist ohne CHECK erlaubt, aber nur für existierende Listen (Trigger-Invariante).
+    migrated.sqlite
+      .prepare("INSERT INTO todo_lists (id, title, position, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+      .run("list-xyz", "Neu", 3, "2026-01-04", "2026-01-04");
     migrated.sqlite
       .prepare("INSERT INTO todos (id, title, status, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
       .run("44444444-4444-4444-8444-444444444444", "Neu", "list-xyz", "owner@example.test", "2026-01-04", "2026-01-04");
@@ -1078,7 +1081,7 @@ test("Migration 0004 erhält bestehende Todo-Karten und entfernt den Status-CHEC
     // Erneutes Öffnen führt 0004 nicht noch einmal aus.
     const again = openSqliteD1(dbPath);
     assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM todos").get().count), 3);
-    assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM local_migrations").get().count), 6);
+    assert.equal(Number(again.sqlite.prepare("SELECT COUNT(*) AS count FROM local_migrations").get().count), 7);
     const revision = again.sqlite.prepare("SELECT revision FROM todos LIMIT 1").get();
     assert.equal(Number(revision.revision), 1);
     again.close();

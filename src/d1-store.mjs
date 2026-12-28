@@ -669,7 +669,15 @@ export async function claimNewsletterRecipients(db, campaignId, limit, claimId, 
   return recipientRows || [];
 }
 
-export async function getNewsletterSendAuthorization(db, campaignId, invitationId, claimId, actor, nowMs = Date.now()) {
+export async function getNewsletterSendAuthorization(
+  db,
+  campaignId,
+  invitationId,
+  claimId,
+  actor,
+  nowMs = Date.now(),
+  expectedEmail = null,
+) {
   const row = await db
     .prepare(
       `SELECT cr.status, cr.claim_id, cr.claimed_at, i.id AS invitation_exists, i.email, i.newsletter, i.revoked_at,
@@ -695,12 +703,17 @@ export async function getNewsletterSendAuthorization(db, campaignId, invitationI
   if (row.newsletter !== "on") return { status: "ineligible", reason: "not_subscribed" };
   const email = typeof row.email === "string" ? row.email.trim().toLowerCase() : "";
   if (!email) return { status: "ineligible", reason: "email_missing" };
+  if (expectedEmail !== null && normalizeEmail(expectedEmail) !== normalizeEmail(email)) {
+    // Kein E-Mail-Wechsel-Pfad vorgesehen: geänderte Adresse konservativ überspringen,
+    // damit keine Zustellung an eine nicht bestätigte Adresse erfolgt.
+    return { status: "ineligible", reason: "email_changed" };
+  }
   // Frische, aktuell autorisierte Adresse/Name – nicht der beim Claim gecachte Stand.
   return { status: "eligible", email, name: row.name || "" };
 }
 
 export async function markNewsletterRecipients(db, campaignId, claimId, updates, nowMs = Date.now()) {
-  if (!updates.length) return;
+  if (!updates.length) return [];
   const now = nowIso(nowMs);
   const statements = updates.map((entry) =>
     db
@@ -721,7 +734,7 @@ export async function markNewsletterRecipients(db, campaignId, claimId, updates,
   statements.push(
     db.prepare("UPDATE newsletter_campaigns SET updated_at = ? WHERE id = ?").bind(now, campaignId),
   );
-  await runStatements(db, statements);
+  return (await runStatements(db, statements)) || [];
 }
 
 export async function createNewsletterRequest(db, idempotencyKey, campaignId, kind, actor, requestHash, nowMs = Date.now()) {
@@ -902,6 +915,16 @@ SET position = (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)
     revision = revision + 1
 WHERE id IN (SELECT id FROM ranked)
   AND position != (SELECT new_position FROM ranked WHERE ranked.id = todo_lists.id)`;
+
+const NORMALIZE_ALL_TODOS_SQL = `WITH ranked AS (
+  SELECT id, status, ROW_NUMBER() OVER (PARTITION BY status ORDER BY position ASC, created_at ASC, id ASC) - 1 AS new_position
+  FROM todos
+)
+UPDATE todos
+SET position = (SELECT new_position FROM ranked WHERE ranked.id = todos.id),
+    revision = revision + 1
+WHERE id IN (SELECT id FROM ranked)
+  AND position != (SELECT new_position FROM ranked WHERE ranked.id = todos.id)`;
 
 function normalizeListsStatement(db, gate = null) {
   if (gate) {
@@ -1178,7 +1201,14 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
         .bind(item.id, id, item.text, item.done, index, now, now),
     );
   });
-  await runStatements(db, statements);
+  try {
+    await runStatements(db, statements);
+  } catch (error) {
+    if (String(error?.message || "").includes("todo_list_missing")) {
+      return { ok: false, error: "Liste nicht gefunden." };
+    }
+    throw error;
+  }
   return { ok: true, todo: await findTodoById(db, id) };
 }
 
@@ -1323,7 +1353,15 @@ export async function updateTodo(db, id, patch, nowMs = Date.now()) {
     });
   }
   statements.push(db.prepare("UPDATE todos SET mutation_token = NULL WHERE id = ? AND mutation_token = ?").bind(id, token));
-  const results = await runStatements(db, statements);
+  let results;
+  try {
+    results = await runStatements(db, statements);
+  } catch (error) {
+    if (String(error?.message || "").includes("todo_list_missing")) {
+      return { ok: false, error: "Liste nicht gefunden." };
+    }
+    throw error;
+  }
   if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
     const current = await findTodoById(db, id);
     if (!current) return { ok: false, notFound: true, error: "Todo nicht gefunden." };
@@ -1473,29 +1511,49 @@ export async function deleteTodoList(db, id, nowMs = Date.now()) {
   const current = lists.find((list) => list.id === id);
   if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
   if (lists.length <= 1) return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
-  const target = lists.find((list) => list.id !== id);
   const now = nowIso(nowMs);
-  // Atomarer Batch: Karten anhängen, verschieben, Ziel/Quelle neu nummerieren,
-  // Liste löschen und Listenpositionen normalisieren. Keine Orphan-Karten.
-  const results = await runStatements(db, [
-    db
-      .prepare(
-        "UPDATE todos SET position = position + (SELECT COUNT(*) FROM todos WHERE status = ?) WHERE status = ?",
-      )
-      .bind(target.id, id),
-    db
-      .prepare("UPDATE todos SET status = ?, revision = revision + 1, updated_at = ? WHERE status = ?")
-      .bind(target.id, now, id),
-    normalizeTodosStatement(db, target.id),
-    db.prepare("DELETE FROM todo_lists WHERE id = ?").bind(id),
-    db.prepare("UPDATE todo_lists SET position = position - 1, revision = revision + 1 WHERE position > ?").bind(current.position),
-    normalizeListsStatement(db),
-  ]);
+  // Ziel wird innerhalb des Batches live gewählt; Trigger erzwingen zusätzlich,
+  // dass weder Karten in gelöschten Listen noch eine leere Listenmenge entstehen.
+  const targetSubquery = "(SELECT id FROM todo_lists WHERE id != ? ORDER BY position ASC, created_at ASC, id ASC LIMIT 1)";
+  let results;
+  try {
+    results = await runStatements(db, [
+      db
+        .prepare(
+          `UPDATE todos
+           SET position = position + (SELECT COUNT(*) FROM todos WHERE status = ${targetSubquery})
+           WHERE status = ? AND EXISTS (SELECT 1 FROM todo_lists WHERE id != ?)`,
+        )
+        .bind(id, id, id),
+      db
+        .prepare(
+          `UPDATE todos
+           SET status = ${targetSubquery}, revision = revision + 1, updated_at = ?
+           WHERE status = ? AND EXISTS (SELECT 1 FROM todo_lists WHERE id != ?)`,
+        )
+        .bind(id, now, id, id),
+      db.prepare(NORMALIZE_ALL_TODOS_SQL),
+      db.prepare("DELETE FROM todo_lists WHERE id = ? AND (SELECT COUNT(*) FROM todo_lists) > 1").bind(id),
+      db.prepare(NORMALIZE_LISTS_SQL),
+    ]);
+  } catch (error) {
+    const message = String(error?.message || "");
+    if (message.includes("last_todo_list")) {
+      return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
+    }
+    if (message.includes("todo_list_missing")) {
+      return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+    }
+    throw error;
+  }
   const movedCards = Number(results?.[1]?.meta?.changes ?? 0);
   if (Number(results?.[3]?.meta?.changes ?? 0) !== 1) {
+    const stillExists = (await listTodoLists(db)).some((list) => list.id === id);
+    if (stillExists) return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
     return { ok: false, notFound: true, error: "Liste nicht gefunden." };
   }
-  return { ok: true, movedCards, targetListId: target.id };
+  const remaining = await listTodoLists(db);
+  return { ok: true, movedCards, targetListId: remaining[0]?.id ?? null };
 }
 
 export async function getStats(db) {
