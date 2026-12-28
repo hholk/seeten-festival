@@ -38,6 +38,7 @@ import {
   listTodos,
   logAudit,
   rateLimitHit,
+  RateLimitUnavailableError,
   recordNewsletterSend,
   restoreInvitation,
   revokeInvitation,
@@ -407,8 +408,15 @@ export async function handleApiRequest(request, env, options = {}) {
     }
 
     const ip = clientIp(request, trustProxy);
-    const ipLimit = await rateLimitHit(db, `otp-ip:${ip}`, 12, 15 * 60 * 1000, nowMs);
-    const emailLimit = await rateLimitHit(db, `otp-email:${email}`, 5, 15 * 60 * 1000, nowMs);
+    let ipLimit;
+    let emailLimit;
+    try {
+      ipLimit = await rateLimitHit(db, `otp-ip:${ip}`, 12, 15 * 60 * 1000, nowMs);
+      emailLimit = await rateLimitHit(db, `otp-email:${email}`, 5, 15 * 60 * 1000, nowMs);
+    } catch (error) {
+      if (!(error instanceof RateLimitUnavailableError)) throw error;
+      return jsonResponse(503, { error: "Der Anmeldedienst ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
+    }
     if (!ipLimit.allowed || !emailLimit.allowed) {
       return jsonResponse(
         429,
@@ -479,9 +487,16 @@ export async function handleApiRequest(request, env, options = {}) {
       return jsonResponse(400, { error: "Bitte E-Mail-Adresse und Code eingeben." });
     }
     const ip = clientIp(request, trustProxy);
-    const perIdentity = await rateLimitHit(db, `login:${ip}:${email}`, 10, 15 * 60 * 1000, nowMs);
-    // Verteiltes Ausprobieren über viele IPs darf pro E-Mail nicht unbegrenzt sein.
-    const perEmail = await rateLimitHit(db, `login-email:${email}`, 20, 15 * 60 * 1000, nowMs);
+    let perIdentity;
+    let perEmail;
+    try {
+      perIdentity = await rateLimitHit(db, `login:${ip}:${email}`, 10, 15 * 60 * 1000, nowMs);
+      // Verteiltes Ausprobieren über viele IPs darf pro E-Mail nicht unbegrenzt sein.
+      perEmail = await rateLimitHit(db, `login-email:${email}`, 20, 15 * 60 * 1000, nowMs);
+    } catch (error) {
+      if (!(error instanceof RateLimitUnavailableError)) throw error;
+      return jsonResponse(503, { error: "Der Anmeldedienst ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
+    }
     if (!perIdentity.allowed || !perEmail.allowed) {
       return jsonResponse(
         429,
@@ -868,7 +883,13 @@ export async function handleApiRequest(request, env, options = {}) {
       const isContinuation = pathname === "/admin/api/newsletter/continue";
       // Fortsetzungen eines laufenden Versands zählen nicht gegen das Startlimit (max. 100 Batches/Kampagne im UI).
       if (!isContinuation) {
-        const limit = await rateLimitHit(db, `newsletter-send:${actor}`, 10, 10 * 60 * 1000, nowMs);
+        let limit;
+        try {
+          limit = await rateLimitHit(db, `newsletter-send:${actor}`, 10, 10 * 60 * 1000, nowMs);
+        } catch (error) {
+          if (!(error instanceof RateLimitUnavailableError)) throw error;
+          return jsonResponse(503, { error: "Der Versand ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
+        }
         if (!limit.allowed) {
           return jsonResponse(
             429,

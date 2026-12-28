@@ -3,30 +3,29 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { openSqliteD1 } from "../src/sqlite-d1.mjs";
-import { rateLimitHit } from "../src/d1-store.mjs";
-import { adminToken, cookieFrom, createVerifier, makeHarness, request } from "./helpers.mjs";
+import { rateLimitHit, RateLimitUnavailableError } from "../src/d1-store.mjs";
+import { handleApiRequest } from "../src/app.mjs";
+import { adminToken, cookieFrom, createVerifier, makeHarness, request, TEST_CODE_PEPPER, TEST_ORIGIN, TEST_SESSION_SECRET } from "./helpers.mjs";
 
 function countStatements(db) {
-  const counts = { reads: 0, writes: 0 };
+  const counts = { statements: 0, writes: 0, reads: 0 };
   const originalPrepare = db.prepare.bind(db);
   db.prepare = (sql) => {
     const statement = originalPrepare(sql);
+    const isWrite = /^\s*(INSERT|UPDATE|DELETE)\b/i.test(sql);
     return {
       bind: (...params) => {
         const bound = statement.bind(...params);
+        const track = (fn, isRead) => async () => {
+          counts.statements++;
+          if (isRead) counts.reads++;
+          else counts.writes++;
+          return fn();
+        };
         return {
-          first: async () => {
-            counts.reads++;
-            return bound.first();
-          },
-          all: async () => {
-            counts.reads++;
-            return bound.all();
-          },
-          run: async () => {
-            counts.writes++;
-            return bound.run();
-          },
+          first: track(() => bound.first(), false),
+          all: track(() => bound.all(), true),
+          run: track(() => bound.run(), false),
         };
       },
     };
@@ -34,7 +33,7 @@ function countStatements(db) {
   return counts;
 }
 
-test("rateLimitHit bleibt unter 20 parallelen Treffern atomar (max 5 erlaubt, 1 Query pro Treffer)", async () => {
+test("rateLimitHit bleibt unter 20 parallelen Treffern atomar (max 5 erlaubt, 1 UPSERT pro Treffer)", async () => {
   const db = openSqliteD1(":memory:");
   const counts = countStatements(db);
   try {
@@ -45,11 +44,114 @@ test("rateLimitHit bleibt unter 20 parallelen Treffern atomar (max 5 erlaubt, 1 
     const row = db.sqlite.prepare("SELECT attempts, reset_at FROM rate_limits WHERE bucket = ?").get("concurrent");
     assert.equal(Number(row.attempts), 20);
     assert.equal(row.reset_at, new Date(1_000 + 60_000).toISOString());
-    assert.equal(counts.reads + counts.writes, 20);
+    // Jeder Treffer ist genau ein Statement; .first() auf UPSERT RETURNING ist write+return.
+    assert.equal(counts.statements, 20);
+    assert.equal(counts.writes, 20);
+    assert.equal(counts.reads, 0);
     const blocked = results.find((r) => !r.allowed);
     assert.ok(blocked.retryAfter > 0);
   } finally {
     db.close();
+  }
+});
+
+test("rateLimitHit fail-closed bei null/ungültigen DB-Antworten", async () => {
+  const nowMs = 1_000;
+  const validReset = new Date(nowMs + 60_000).toISOString();
+  const badRows = [
+    null,
+    undefined,
+    {},
+    { attempts: 1 },
+    { attempts: 1, reset_at: "keine-datum" },
+    { attempts: 1, reset_at: new Date(nowMs - 1_000).toISOString() },
+    { attempts: "1", reset_at: validReset },
+    { attempts: 1.5, reset_at: validReset },
+    { attempts: 0, reset_at: validReset },
+    { attempts: -1, reset_at: validReset },
+    { attempts: Number.NaN, reset_at: validReset },
+    { attempts: Number.MAX_SAFE_INTEGER + 1, reset_at: validReset },
+  ];
+  for (const row of badRows) {
+    const db = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => row,
+        }),
+      }),
+    };
+    await assert.rejects(
+      rateLimitHit(db, "broken", 5, 60_000, nowMs),
+      (error) => error instanceof RateLimitUnavailableError,
+      `row=${JSON.stringify(row)}`,
+    );
+  }
+  const throwingDb = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => {
+          throw new Error("D1 unavailable");
+        },
+      }),
+    }),
+  };
+  await assert.rejects(
+    rateLimitHit(throwingDb, "broken", 5, 60_000, nowMs),
+    (error) => error instanceof RateLimitUnavailableError,
+  );
+});
+
+test("API: rateLimitHit-Ausfall liefert 503 und versendet kein OTP / keine Session", async () => {
+  const realDb = openSqliteD1(":memory:");
+  const failingDb = {
+    prepare(sql) {
+      if (/INTO\s+rate_limits/i.test(sql)) {
+        return { bind: () => ({ first: async () => null }) };
+      }
+      return realDb.prepare(sql);
+    },
+    batch: (statements) => realDb.batch(statements),
+  };
+  const sentEmails = [];
+  const env = {
+    DB: failingDb,
+    SESSION_SECRET: TEST_SESSION_SECRET,
+    CODE_PEPPER: TEST_CODE_PEPPER,
+    ADMIN_EMAIL: "owner@example.test",
+    APP_ORIGIN: TEST_ORIGIN,
+    COOKIE_SECURE: "false",
+    TRUST_PROXY: "false",
+    sendMail: async (mail) => {
+      sentEmails.push(mail);
+    },
+  };
+  try {
+    const requestCode = await handleApiRequest(
+      new Request(`${TEST_ORIGIN}/api/auth/request-code`, {
+        method: "POST",
+        headers: { origin: TEST_ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify({ email: "failclosed@example.com" }),
+      }),
+      env,
+    );
+    assert.equal(requestCode.status, 503);
+    assert.match((await requestCode.json()).error, /nicht verfügbar/);
+    assert.equal(sentEmails.length, 0);
+
+    const login = await handleApiRequest(
+      new Request(`${TEST_ORIGIN}/api/auth/login`, {
+        method: "POST",
+        headers: { origin: TEST_ORIGIN, "content-type": "application/json" },
+        body: JSON.stringify({ email: "failclosed@example.com", code: "123456" }),
+      }),
+      env,
+    );
+    assert.equal(login.status, 503);
+    assert.equal(login.headers.get("set-cookie"), null);
+    assert.equal(realDb.sqlite.prepare("SELECT COUNT(*) AS n FROM sessions").get().n, 0);
+    assert.equal(realDb.sqlite.prepare("SELECT COUNT(*) AS n FROM login_codes").get().n, 0);
+  } finally {
+    realDb.close();
   }
 });
 

@@ -352,23 +352,47 @@ export async function touchInvitationLogin(db, invitationId, nowMs = Date.now())
     .run();
 }
 
+export class RateLimitUnavailableError extends Error {
+  constructor() {
+    super("rate_limit_store_unavailable");
+    this.name = "RateLimitUnavailableError";
+  }
+}
+
 export async function rateLimitHit(db, bucket, limit, windowMs, nowMs = Date.now()) {
   const now = nowIso(nowMs);
   const nextReset = nowIso(nowMs + windowMs);
   // Ein einziges atomares UPSERT: parallele Requests können weder
   // denselben Zählerstand lesen noch das Fenster doppelt zurücksetzen.
-  const row = await db
-    .prepare(
-      `INSERT INTO rate_limits (bucket, attempts, reset_at) VALUES (?, 1, ?)
-       ON CONFLICT(bucket) DO UPDATE SET
-         attempts = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.attempts + 1 END,
-         reset_at = CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
-       RETURNING attempts, reset_at`,
-    )
-    .bind(bucket, nextReset, now, now)
-    .first();
-  const attempts = Number(row?.attempts ?? 1);
-  const resetAtMs = new Date(row?.reset_at ?? nextReset).getTime();
+  // first() führt das UPSERT aus und liefert die geschriebene Zeile zurück.
+  let row;
+  try {
+    row = await db
+      .prepare(
+        `INSERT INTO rate_limits (bucket, attempts, reset_at) VALUES (?, 1, ?)
+         ON CONFLICT(bucket) DO UPDATE SET
+           attempts = CASE WHEN rate_limits.reset_at <= ? THEN 1 ELSE rate_limits.attempts + 1 END,
+           reset_at = CASE WHEN rate_limits.reset_at <= ? THEN excluded.reset_at ELSE rate_limits.reset_at END
+         RETURNING attempts, reset_at`,
+      )
+      .bind(bucket, nextReset, now, now)
+      .first();
+  } catch {
+    throw new RateLimitUnavailableError();
+  }
+  // Fail closed: eine fehlende oder unplausible Zeile darf niemals Zugriff erlauben.
+  const attempts = row?.attempts;
+  const resetAt = row?.reset_at;
+  const resetAtMs = typeof resetAt === "string" ? new Date(resetAt).getTime() : NaN;
+  const valid =
+    row !== null &&
+    typeof row === "object" &&
+    Number.isSafeInteger(attempts) &&
+    attempts >= 1 &&
+    Number.isFinite(resetAtMs) &&
+    resetAtMs > nowMs &&
+    new Date(resetAtMs).toISOString() === resetAt;
+  if (!valid) throw new RateLimitUnavailableError();
   const retryAfter = Math.max(0, Math.ceil((resetAtMs - nowMs) / 1000));
   return {
     allowed: attempts <= limit,
