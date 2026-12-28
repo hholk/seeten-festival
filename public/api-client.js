@@ -28,6 +28,8 @@ export function createApiClient({ fetchImpl = (...args) => globalThis.fetch(...a
     if (!response.ok) {
       const error = new Error(payload.error || `Anfrage fehlgeschlagen (${response.status}).`);
       error.status = response.status;
+      const retryAfter = Number(response.headers.get("retry-after")) || Number(payload.retryAfterSeconds) || null;
+      if (retryAfter) error.retryAfter = retryAfter;
       throw error;
     }
     return payload;

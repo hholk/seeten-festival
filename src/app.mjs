@@ -56,6 +56,7 @@ import {
   completeNewsletterRequest,
   runMaintenance,
   setNewsletter,
+  listPlanRegistrations,
   listTodoLists,
   listTodos,
   logAudit,
@@ -78,6 +79,7 @@ import {
   TODO_LABELS,
   TODO_PRIORITIES,
 } from "./d1-store.mjs";
+import { aggregateArrivalPlan, normalizeDays, normalizeMealTimes, normalizePlanInput } from "../public/anmeldung/arrival-plan.js";
 import {
   buildNewsletterBodyHtml,
   buildNewsletterEmail,
@@ -190,7 +192,7 @@ function formatCode(raw) {
 }
 
 function publicEvent(event) {
-  const { privateInfo, contactEmail, ...safe } = event;
+  const { privateInfo, contactEmail, days, mealTimes, ...safe } = event;
   return { ...safe, hasContact: Boolean(contactEmail) };
 }
 
@@ -198,6 +200,8 @@ function privateEvent(event) {
   return {
     name: event.name,
     dates: event.dates,
+    days: event.days,
+    mealTimes: event.mealTimes,
     location: event.location,
     locationDetail: event.locationDetail,
     privateInfo: event.privateInfo,
@@ -412,12 +416,18 @@ export async function handleApiRequest(request, env, options = {}) {
       return jsonResponse(503, { error: "Der Anmeldedienst ist gerade nicht verfügbar. Bitte versuche es in Kürze erneut." });
     }
     if (!ipLimit.allowed || !emailLimit.allowed) {
+      const retryAfterSeconds = Math.max(1, Math.max(ipLimit.retryAfter, emailLimit.retryAfter));
       return jsonResponse(
         429,
-        { error: "Zu viele Code-Anfragen. Bitte warte ein paar Minuten." },
-        { "Retry-After": String(Math.max(ipLimit.retryAfter, emailLimit.retryAfter)) },
+        { error: "Zu viele Code-Anfragen. Bitte warte ein paar Minuten.", retryAfterSeconds },
+        { "Retry-After": String(retryAfterSeconds) },
       );
     }
+    const rateLimitInfo = {
+      remaining: Math.min(ipLimit.remaining, emailLimit.remaining),
+      limit: Math.min(12, 5),
+      retryAfterSeconds: Math.max(ipLimit.retryAfter, emailLimit.retryAfter),
+    };
 
     const provider = getMailProvider(env);
     if (provider === "none") {
@@ -434,12 +444,14 @@ export async function handleApiRequest(request, env, options = {}) {
       return jsonResponse(200, {
         ok: true,
         message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt. Schau auch im Spam-Ordner nach.",
+        rateLimit: rateLimitInfo,
       });
     }
     if (event.invitationOnly && !invitation) {
       return jsonResponse(200, {
         ok: true,
         message: "Falls deine E-Mail-Adresse freigeschaltet ist, haben wir dir einen 6-stelligen Anmeldecode geschickt. Schau auch im Spam-Ordner nach.",
+        rateLimit: rateLimitInfo,
       });
     }
 
@@ -465,6 +477,7 @@ export async function handleApiRequest(request, env, options = {}) {
     return jsonResponse(200, {
       ok: true,
       message: "Wir haben dir einen 6-stelligen Anmeldecode an deine E-Mail-Adresse geschickt. Er ist 15 Minuten gültig. Schau auch im Spam-Ordner nach.",
+      rateLimit: rateLimitInfo,
     });
   }
 
@@ -608,7 +621,24 @@ export async function handleApiRequest(request, env, options = {}) {
     if (typeof parsed.body.displayName === "string" && parsed.body.displayName.length > 80) {
       return jsonResponse(400, { error: "Name ist zu lang." });
     }
-    const registration = await saveRegistration(
+    let planFields = {};
+    const hasPlanInput = ["arrivalDay", "arrivalSlot", "departureDay", "departureSlot"].some(
+      (key) => key in parsed.body,
+    );
+    if (hasPlanInput) {
+      const plan = normalizePlanInput(
+        {
+          arrivalDay: parsed.body.arrivalDay,
+          arrivalSlot: parsed.body.arrivalSlot,
+          departureDay: parsed.body.departureDay,
+          departureSlot: parsed.body.departureSlot,
+        },
+        event.days,
+      );
+      if (!plan.ok) return jsonResponse(400, { error: plan.error });
+      planFields = plan.plan;
+    }
+    const saved = await saveRegistration(
       db,
       auth.session.invitation_id,
       {
@@ -619,19 +649,27 @@ export async function handleApiRequest(request, env, options = {}) {
         food_notes: parsed.body.foodNotes,
         arrival: parsed.body.arrival,
         departure: parsed.body.departure,
+        ...planFields,
         guests_count: parsed.body.guestsCount,
         adults: parsed.body.adults,
         children: parsed.body.children,
         notes: parsed.body.notes,
         privacyAccepted: parsed.body.privacyAccepted === true,
+        ...(parsed.body.expectedRevision !== undefined ? { expectedRevision: parsed.body.expectedRevision } : {}),
       },
       nowMs,
     );
+    if (!saved.ok) {
+      if (saved.conflict) {
+        return jsonResponse(409, { error: saved.error, conflict: true, registration: saved.registration });
+      }
+      return jsonResponse(400, { error: saved.error });
+    }
     if (typeof parsed.body.newsletter === "boolean") {
       await setNewsletter(db, auth.session.invitation_id, parsed.body.newsletter ? "on" : "off_self", nowMs);
     }
     await logAudit(db, auth.session.email, "registration_updated", auth.session.invitation_id, nowMs);
-    return jsonResponse(200, { ok: true, registration });
+    return jsonResponse(200, { ok: true, registration: saved.registration });
   }
 
   if (pathname === "/admin/api" || pathname.startsWith("/admin/api/")) {
@@ -751,10 +789,16 @@ export async function handleApiRequest(request, env, options = {}) {
 
     // Todos (Trello-ähnliches Board)
     if (method === "GET" && pathname === "/admin/api/todos") {
-      const [lists, todos] = await Promise.all([listTodoLists(db), listTodos(db)]);
+      const [allLists, allTodos] = await Promise.all([listTodoLists(db), listTodos(db)]);
+      const lists = allLists.filter((list) => !list.archived_at);
+      const activeIds = new Set(lists.map((list) => list.id));
+      const archivedLists = allLists
+        .filter((list) => list.archived_at)
+        .map((list) => ({ ...list, cardCount: allTodos.filter((todo) => todo.status === list.id).length }));
       return jsonResponse(200, {
         lists,
-        todos,
+        archivedLists,
+        todos: allTodos.filter((todo) => activeIds.has(todo.status)),
         labels: TODO_LABELS,
         priorities: TODO_PRIORITIES,
       });
@@ -820,7 +864,13 @@ export async function handleApiRequest(request, env, options = {}) {
         }
         return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
       }
-      await logAudit(db, actor, "todo_list_updated", result.list.id, nowMs);
+      const auditAction =
+        body.archived === true || body.archived === 1 || body.archived === "1"
+          ? "todo_list_archived"
+          : body.archived === false || body.archived === 0 || body.archived === "0"
+            ? "todo_list_restored"
+            : "todo_list_updated";
+      await logAudit(db, actor, auditAction, result.list.id, nowMs);
       return jsonResponse(200, { ok: true, list: result.list });
     }
     if (todoListMatch && method === "DELETE") {
@@ -1324,7 +1374,24 @@ export async function handleApiRequest(request, env, options = {}) {
       }
       const parsed = await readJson(request);
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
-      const registration = await saveRegistration(
+      let adminPlanFields = {};
+      const hasAdminPlanInput = ["arrivalDay", "arrivalSlot", "departureDay", "departureSlot"].some(
+        (key) => key in parsed.body,
+      );
+      if (hasAdminPlanInput) {
+        const plan = normalizePlanInput(
+          {
+            arrivalDay: parsed.body.arrivalDay,
+            arrivalSlot: parsed.body.arrivalSlot,
+            departureDay: parsed.body.departureDay,
+            departureSlot: parsed.body.departureSlot,
+          },
+          (await getEvent(db)).days,
+        );
+        if (!plan.ok) return jsonResponse(400, { error: plan.error });
+        adminPlanFields = plan.plan;
+      }
+      const saved = await saveRegistration(
         db,
         id,
         {
@@ -1335,16 +1402,24 @@ export async function handleApiRequest(request, env, options = {}) {
           food_notes: parsed.body.foodNotes,
           arrival: parsed.body.arrival,
           departure: parsed.body.departure,
+          ...adminPlanFields,
           guests_count: parsed.body.guestsCount,
           adults: parsed.body.adults,
           children: parsed.body.children,
           notes: parsed.body.notes,
           privacyAccepted: false,
+          ...(parsed.body.expectedRevision !== undefined ? { expectedRevision: parsed.body.expectedRevision } : {}),
         },
         nowMs,
       );
+      if (!saved.ok) {
+        if (saved.conflict) {
+          return jsonResponse(409, { error: saved.error, conflict: true, registration: saved.registration });
+        }
+        return jsonResponse(400, { error: saved.error });
+      }
       await logAudit(db, actor, "registration_admin_updated", id, nowMs);
-      return jsonResponse(200, { ok: true, registration });
+      return jsonResponse(200, { ok: true, registration: saved.registration });
     }
 
     if (method === "PUT" && pathname === "/admin/api/event") {
@@ -1352,6 +1427,12 @@ export async function handleApiRequest(request, env, options = {}) {
       if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
       if (parsed.body.contactEmail && !isValidEmail(parsed.body.contactEmail)) {
         return jsonResponse(400, { error: "Kontakt-E-Mail ist ungültig." });
+      }
+      if (parsed.body.days !== undefined && !normalizeDays(parsed.body.days)) {
+        return jsonResponse(400, { error: "Bitte genau drei aufsteigende Festivaltage im Format JJJJ-MM-TT angeben." });
+      }
+      if (parsed.body.mealTimes !== undefined && !normalizeMealTimes(parsed.body.mealTimes)) {
+        return jsonResponse(400, { error: "Mahlzeiten müssen als Uhrzeit HH:MM angegeben werden." });
       }
       const event = await saveEvent(db, parsed.body, nowMs);
       await logAudit(db, actor, "event_updated", "event", nowMs);
@@ -1413,6 +1494,11 @@ export async function handleApiRequest(request, env, options = {}) {
       if (!result.ok) return jsonResponse(400, { error: result.error });
       await logAudit(db, actor, "admin_removed", adminMatch[1], nowMs);
       return jsonResponse(200, { ok: true });
+    }
+
+    if (method === "GET" && pathname === "/admin/api/plan") {
+      const [rows, event] = await Promise.all([listPlanRegistrations(db), getEvent(db)]);
+      return jsonResponse(200, { plan: aggregateArrivalPlan(rows, event) });
     }
 
     if (method === "GET" && pathname === "/admin/api/audit") {

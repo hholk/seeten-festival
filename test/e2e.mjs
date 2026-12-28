@@ -123,15 +123,17 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     assert.equal(await page.locator("#member-email").textContent(), "gast@example.com");
     assert.match(await page.locator("#data-location-detail").innerText(), /Linker Teil der Halle \(nördlich\).*Party-Location/);
 
+    await page.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await page.locator('#registration-form input[name="displayName"]').fill("Lena Beispiel");
     await page.locator('#registration-form select[name="adults"]').selectOption("2");
     await page.locator('#registration-form select[name="children"]').selectOption("1");
-    await page.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
-    await page.locator('#registration-form select[name="camping"]').selectOption("halle");
-    await page.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
+    await page.locator('#registration-form input[name="camping"][value="halle"]').check();
+    await page.locator('#registration-form input[name="foodPreference"][value="vegetarisch"]').check();
     await page.locator('#registration-form input[name="foodNotes"]').fill("keine Nüsse");
-    await page.locator('#registration-form input[name="arrival"]').fill("Donnerstag");
-    await page.locator('#registration-form input[name="departure"]').fill("Sonntag");
+    await page.locator('#arrival-day').selectOption("2027-07-30");
+    await page.locator('#arrival-slot').selectOption("afternoon");
+    await page.locator('#departure-day').selectOption("2027-08-01");
+    await page.locator('#departure-slot').selectOption("morning");
     await page.locator('#registration-form input[name="privacyAccepted"]').check();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");
@@ -142,14 +144,14 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await page.reload();
     await page.waitForSelector("#summary-panel:not([hidden])");
     await page.locator("#edit-registration").click();
-    assert.equal(await page.locator('#registration-form select[name="camping"]').inputValue(), "halle");
-    await page.locator('#registration-form select[name="camping"]').selectOption("zelt");
+    assert.equal(await page.locator('#registration-form input[name="camping"][value="halle"]').isChecked(), true);
+    await page.locator('#registration-form input[name="camping"][value="zelt"]').check();
     await page.locator('#registration-form input[name="newsletter"]').uncheck();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");
     assert.match(await page.locator("#summary-list").innerText(), /Zelt[\s\S]*abbestellt/);
     await page.locator("#edit-registration").click();
-    await page.locator('#registration-form select[name="camping"]').selectOption("halle");
+    await page.locator('#registration-form input[name="camping"][value="halle"]').check();
     await page.locator("#registration-submit").click();
     await page.waitForSelector("#summary-panel:not([hidden])");
 
@@ -269,11 +271,13 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await listQuickAdd.fill("Licht hängen");
     await listQuickAdd.press("Enter");
     await panel.waitForSelector('.todo-card:has-text("Licht hängen")');
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="list-menu"]`).click();
     await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="rename-list"]`).click();
     await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-list-rename-form input`).fill("Technik");
     await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-list-rename-form button`).click();
     await panel.waitForSelector('.todo-list:has-text("Technik")');
     panel.once("dialog", (dialog) => dialog.accept());
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="list-menu"]`).click();
     await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="delete-list"]`).click();
     await panel.waitForFunction((id) => !document.querySelector(`.todo-list[data-list-id="${id}"]`), newListId);
     assert.equal(await panel.locator('.todo-list[data-list-id="open"] .todo-card:has-text("Licht hängen")').count(), 1);
@@ -318,7 +322,7 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
       scroll: document.documentElement.scrollWidth,
     }));
     assert.equal(dimensions.scroll, dimensions.viewport);
-    const boardScrollable = await panel.locator("#todo-board").evaluate((node) => ({
+    const boardScrollable = await panel.locator("#todo-board-wrap").evaluate((node) => ({
       clientWidth: node.clientWidth,
       scrollWidth: node.scrollWidth,
     }));
@@ -640,12 +644,12 @@ test("Browser D: Offline-Fehler, Keyboard-Todo-Move, Dialog-Fokus, Mobile/A11y",
     await guest.waitForSelector("#member-view:not([hidden])");
 
     await guest.route("**/api/me/registration", (route) => route.abort());
+    await guest.locator('#registration-form input[name="attendance"][value="zugesagt"]').check();
     await guest.locator('#registration-form input[name="displayName"]').fill("Offline Gast");
     await guest.locator('#registration-form select[name="adults"]').selectOption("2");
     await guest.locator('#registration-form select[name="children"]').selectOption("1");
-    await guest.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
-    await guest.locator('#registration-form select[name="camping"]').selectOption("halle");
-    await guest.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
+    await guest.locator('#registration-form input[name="camping"][value="halle"]').check();
+    await guest.locator('#registration-form input[name="foodPreference"][value="vegetarisch"]').check();
     await guest.locator('#registration-form input[name="privacyAccepted"]').check();
     await guest.locator("#registration-submit").click();
     await guest.waitForFunction(() => document.querySelector("#registration-message")?.textContent.includes("Netzwerkfehler"));
@@ -695,7 +699,7 @@ test("Browser D: Offline-Fehler, Keyboard-Todo-Move, Dialog-Fokus, Mobile/A11y",
     await panel.waitForFunction(() =>
       document.querySelector('.todo-list[data-list-id="doing"] .todo-card')?.textContent.includes("Tastatur A"),
     );
-    assert.match(await panel.locator("#todo-message").textContent(), /verschoben nach „In Arbeit“/);
+    await panel.waitForFunction(() => document.querySelector("#todo-message")?.textContent.includes("verschoben nach „In Arbeit“"));
     assert.equal(
       await panel.evaluate(() => document.activeElement?.classList.contains("todo-card") && document.activeElement.textContent.includes("Tastatur A")),
       true,

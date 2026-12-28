@@ -615,3 +615,23 @@
 }
 
 .panel-link { min-height: 32px; padding: 4px 6px; border-radius: var(--radius-sm); }
+
+/* Anreise-/Mahlzeiten-Auswertung (Etappe A2) */
+.plan-panel { margin-bottom: 16px; }
+.plan-summary { margin: 8px 0 4px; font-size: .86rem; font-weight: 600; overflow-wrap: anywhere; }
+.plan-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(500px, 1fr)); gap: 16px; margin-top: 12px; }
+.plan-block h3 { margin: 0 0 6px; font-size: .86rem; }
+.plan-block table { font-size: .82rem; }
+.plan-block .table-wrap { overflow-x: auto; }
+.plan-block td { white-space: nowrap; }
+.plan-block th { white-space: normal; }
+.plan-block th[scope="row"] { text-align: left; white-space: nowrap; }
+.plan-days-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.plan-days-row > input,
+.plan-days-row > .field { flex: 1 1 130px; min-width: 0; }
+.plan-days-row > .field span { font-size: .78rem; }
+@media (max-width: 900px) {
+  .plan-grid { grid-template-columns: minmax(0, 1fr); }
+  .plan-block { min-width: 0; }
+  .plan-block .table-wrap { max-width: 100%; overflow-x: auto; }
+}

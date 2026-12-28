@@ -31,53 +31,72 @@
         <p>Zugang wird geprüft …</p>
       </section>
 
-      <section id="login-view" class="panel" hidden aria-labelledby="login-title">
-        <h2 id="login-title">Anmelden mit E-Mail</h2>
-        <p>Du bekommst einen Link und einen 6-stelligen Code. Mit der Anmeldung abonnierst du auch unseren Newsletter zur Feier, abbestellen geht jederzeit.</p>
-
-        <form id="request-code-form" novalidate>
-          <div class="form-grid">
-            <label class="field field-wide">
-              <span>Deine E-Mail-Adresse</span>
-              <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
-            </label>
-          </div>
+      <section id="login-view" class="panel auth-panel" hidden aria-labelledby="login-title">
+        <ol class="flow-progress" id="login-progress" aria-label="Fortschritt">
+          <li class="is-current" data-step="1" aria-current="step">1 Zugang</li>
+          <li data-step="2">2 Rückmeldung</li>
+          <li data-step="3">3 Fertig</li>
+        </ol>
+        <div id="auth-stage-request">
+          <h2 id="login-title">Anmelden mit E-Mail</h2>
+          <p class="auth-lead">Wir schicken dir einen Link und einen 6-stelligen Code. Ein Passwort brauchst du nicht. Mit der Anmeldung abonnierst du automatisch unseren Newsletter zur Feier – abbestellen geht jederzeit.</p>
           <p class="alert" id="request-code-message" role="status" aria-live="polite" hidden></p>
-          <div class="form-actions">
-            <button class="btn btn-outline btn-small" type="button" id="toggle-code-form">Ich habe schon einen Code</button>
-            <button class="btn btn-yellow" type="submit" id="request-code-submit">Code senden</button>
-          </div>
-        </form>
-
-        <form id="login-form" class="section-gap" novalidate hidden>
-          <h3>Code eingeben</h3>
-          <p class="hint">Gib den Code aus deiner E-Mail (oder deinen persönlichen Einladungscode) ein.</p>
-          <div class="form-grid">
-            <label class="field field-wide">
-              <span>E-Mail-Adresse</span>
-              <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
-            </label>
-            <label class="field field-wide">
-              <span>Anmeldecode</span>
-              <input name="code" type="text" autocomplete="one-time-code" required minlength="6" maxlength="24" placeholder="123456" autocapitalize="characters" spellcheck="false" />
-              <small>6-stelliger E-Mail-Code oder persönlicher Einladungscode.</small>
-            </label>
-          </div>
+          <form id="request-code-form" novalidate>
+            <div class="form-grid">
+              <label class="field field-wide">
+                <span>Deine E-Mail-Adresse</span>
+                <input name="email" type="email" autocomplete="email" inputmode="email" required placeholder="name@beispiel.de" aria-describedby="request-email-hint request-email-error" />
+                <small id="request-email-hint">Nur für Anmeldung und Rückmeldung – kein Passwort, keine Weitergabe.</small>
+                <small class="field-error" id="request-email-error" role="alert" hidden></small>
+              </label>
+            </div>
+            <div class="form-actions auth-actions">
+              <button class="btn btn-yellow" type="submit" id="request-code-submit">Code senden</button>
+            </div>
+          </form>
+          <p class="auth-secondary"><button class="btn btn-quiet" type="button" id="toggle-code-form">Ich habe schon einen Code</button></p>
+        </div>
+        <form id="login-form" novalidate hidden>
+          <h2 id="code-title">Code aus deiner Mail eingeben</h2>
+          <p class="code-email">Gesendet an <strong id="login-email-display"></strong> <button type="button" class="btn btn-quiet btn-inline" id="change-email-button">Adresse ändern</button></p>
+          <label class="field field-wide" id="login-email-field" hidden>
+            <span>E-Mail-Adresse</span>
+            <input name="email" type="email" autocomplete="email" required placeholder="name@beispiel.de" />
+          </label>
+          <label class="field field-wide">
+            <span>Anmeldecode</span>
+            <input name="code" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" required minlength="6" maxlength="24" placeholder="123456 oder Einladungscode" aria-describedby="code-hint" />
+            <small id="code-hint">6-stelliger E-Mail-Code oder persönlicher Einladungscode. Einfügen ist erlaubt.</small>
+          </label>
           <p class="alert alert-error" id="login-error" role="alert" hidden></p>
-          <div class="form-actions">
+          <div class="form-actions auth-actions">
             <button class="btn btn-pink" type="submit" id="login-submit">Anmelden</button>
+          </div>
+          <div class="resend-row">
+            <button type="button" class="btn btn-quiet" id="resend-code-button">Code erneut senden</button>
+            <span class="hint" id="resend-hint" aria-live="polite"></span>
           </div>
         </form>
       </section>
 
       <div id="member-view" hidden>
-        <section class="panel panel-yellow" aria-label="Willkommen">
-          <div class="rich-copy" id="welcome-title">Willkommen beim Seeten-Festival!</div>
-          <p id="member-email" class="mono"></p>
+        <section class="member-strip" aria-label="Dein Zugang">
+          <ol class="flow-progress" id="member-progress" aria-label="Fortschritt">
+            <li data-step="1">1 Zugang</li>
+            <li class="is-current" data-step="2" aria-current="step">2 Rückmeldung</li>
+            <li data-step="3">3 Fertig</li>
+          </ol>
+          <div class="member-welcome">
+            <div class="rich-copy" id="welcome-title">Willkommen beim Seeten-Festival!</div>
+            <p id="member-email" class="mono"></p>
+          </div>
         </section>
 
-        <section class="panel" id="summary-panel" aria-labelledby="summary-title" hidden>
-          <h2 id="summary-title">Deine Rückmeldung</h2>
+        <section class="panel summary-panel" id="summary-panel" aria-labelledby="summary-title" hidden>
+          <div class="summary-check" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="44" height="44" focusable="false"><circle cx="24" cy="24" r="22" fill="none" stroke="currentColor" stroke-width="3" /><path d="m14 25 7 7 14-16" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+          </div>
+          <h2 id="summary-title" tabindex="-1">Deine Rückmeldung</h2>
           <p class="alert alert-ok" id="summary-message" role="status" hidden></p>
           <dl class="facts" id="summary-list"></dl>
           <div class="form-actions"><button class="btn btn-ink" type="button" id="edit-registration">Angaben ändern</button></div>
@@ -87,69 +106,131 @@
           <h2 id="registration-title">Deine Anmeldung</h2>
           <div class="rich-copy" id="guests-info-copy">Trag hier ein, ob du dabei bist, wie du übernachten möchtest und was wir beim Essen beachten sollen. Du kannst deine Angaben jederzeit anpassen.</div>
           <form id="registration-form" novalidate>
+            <fieldset class="field-wide attendance-fieldset">
+              <legend>Kommst du?</legend>
+              <div class="attendance-options">
+                <label class="choice-card">
+                  <input type="radio" name="attendance" value="zugesagt" />
+                  <span class="choice-card-body"><strong>Ich bin dabei</strong><small>Wir planen mit dir.</small></span>
+                </label>
+                <label class="choice-card">
+                  <input type="radio" name="attendance" value="abgesagt" />
+                  <span class="choice-card-body"><strong>Ich kann leider nicht</strong><small>Sag uns kurz ab – Name und Nachricht genügen.</small></span>
+                </label>
+                <label class="choice-card">
+                  <input type="radio" name="attendance" value="noch_offen" />
+                  <span class="choice-card-body"><strong>Noch offen</strong><small>Du kannst dich später entscheiden.</small></span>
+                </label>
+              </div>
+            </fieldset>
             <div class="form-grid">
-              <label class="field">
+              <h3 class="form-section-title field-wide">Wer kommt</h3>
+              <label class="field field-wide">
                 <span>Dein Name</span>
                 <input name="displayName" type="text" autocomplete="name" maxlength="80" placeholder="Vorname Nachname" />
               </label>
-              <div class="field-pair">
-                <label class="field"><span>Erwachsene</span><select name="adults"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
-                <label class="field"><span>Kinder</span><select name="children"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
+              <div class="field-wide opt-group" id="party-group" hidden>
+                <div class="stepper-row">
+                  <div class="stepper">
+                    <span class="stepper-label" id="adults-label">Erwachsene <small>(1–10)</small></span>
+                    <div class="stepper-controls">
+                      <button type="button" class="stepper-btn" data-stepper="adults" data-delta="-1" aria-label="Erwachsene verringern">−</button>
+                      <select name="adults" aria-labelledby="adults-label"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select>
+                      <button type="button" class="stepper-btn" data-stepper="adults" data-delta="1" aria-label="Erwachsene erhöhen">+</button>
+                    </div>
+                  </div>
+                  <div class="stepper">
+                    <span class="stepper-label" id="children-label">Kinder <small>(0–10)</small></span>
+                    <div class="stepper-controls">
+                      <button type="button" class="stepper-btn" data-stepper="children" data-delta="-1" aria-label="Kinder verringern">−</button>
+                      <select name="children" aria-labelledby="children-label"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select>
+                      <button type="button" class="stepper-btn" data-stepper="children" data-delta="1" aria-label="Kinder erhöhen">+</button>
+                    </div>
+                  </div>
+                </div>
+                <p class="hint" id="party-total" aria-live="polite">Zusammen: 1 Person</p>
               </div>
-              <label class="field">
-                <span>Teilnahme</span>
-                <select name="attendance" required>
-                  <option value="noch_offen">Noch nicht entschieden</option>
-                  <option value="zugesagt">Ich bin dabei</option>
-                  <option value="abgesagt">Ich kann leider nicht</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Wo schlaft ihr?</span>
-                <select name="camping">
-                  <option value="noch_offen">Noch offen</option>
-                  <option value="zelt">Zelt</option>
-                  <option value="camper">Camper / Van</option>
-                  <option value="wohnwagen">Wohnwagen</option>
-                  <option value="halle">In der Halle</option>
-                  <option value="ohne">Heimschläfer / ohne Übernachtung</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Essen</span>
-                <select name="foodPreference">
-                  <option value="noch_offen">Noch offen</option>
-                  <option value="alles">Alles (Fleisch &amp; Co.)</option>
-                  <option value="vegetarisch">Vegetarisch</option>
-                  <option value="vegan">Vegan</option>
-                  <option value="sonstiges">Sonstiges / Besonderheiten</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Allergien / Essenswünsche</span>
+              <div class="field-wide section-stack" id="stay-section" hidden>
+              <h3 class="form-section-title">Aufenthalt &amp; Verpflegung</h3>
+              <fieldset class="opt-group" id="camping-group">
+                <legend>Wo schlaft ihr?</legend>
+                <div class="chip-options">
+                  <label class="choice-chip"><input type="radio" name="camping" value="zelt" /><span>Zelt</span></label>
+                  <label class="choice-chip"><input type="radio" name="camping" value="camper" /><span>Camper / Van</span></label>
+                  <label class="choice-chip"><input type="radio" name="camping" value="wohnwagen" /><span>Wohnwagen</span></label>
+                  <label class="choice-chip"><input type="radio" name="camping" value="halle" /><span>In der Halle</span></label>
+                  <label class="choice-chip"><input type="radio" name="camping" value="ohne" /><span>Heimschläfer</span></label>
+                  <label class="choice-chip"><input type="radio" name="camping" value="noch_offen" /><span>Noch offen</span></label>
+                </div>
+              </fieldset>
+              <fieldset class="opt-group" id="food-group">
+                <legend>Essen</legend>
+                <div class="chip-options">
+                  <label class="choice-chip"><input type="radio" name="foodPreference" value="alles" /><span>Alles</span></label>
+                  <label class="choice-chip"><input type="radio" name="foodPreference" value="vegetarisch" /><span>Vegetarisch</span></label>
+                  <label class="choice-chip"><input type="radio" name="foodPreference" value="vegan" /><span>Vegan</span></label>
+                  <label class="choice-chip"><input type="radio" name="foodPreference" value="sonstiges" /><span>Sonstiges</span></label>
+                  <label class="choice-chip"><input type="radio" name="foodPreference" value="noch_offen" /><span>Noch offen</span></label>
+                </div>
+                <p class="hint">Die Angabe gilt für eure ganze Anmeldung – keine personenscharfe Aufteilung.</p>
+              </fieldset>
+              <label class="field opt-group" id="food-notes-group">
+                <span>Allergien / Essenswünsche <small>(optional)</small></span>
                 <input name="foodNotes" type="text" maxlength="300" placeholder="z. B. laktosefrei, keine Nüsse …" />
+                <small>Nur für die Küche, nicht öffentlich.</small>
               </label>
-              <label class="field">
-                <span>Anreise</span>
-                <input name="arrival" type="text" maxlength="40" placeholder="z. B. Freitagabend" />
-              </label>
-              <label class="field">
-                <span>Abreise</span>
-                <input name="departure" type="text" maxlength="40" placeholder="z. B. Sonntagmittag" />
-              </label>
-              <label class="field field-wide">
-                <span>Nachricht an uns <small>(optional)</small></span>
-                <textarea name="notes" maxlength="500" rows="3" placeholder="Salat, Getränke, Musikwunsch, Begleitung …"></textarea>
-              </label>
+              </div>
+              <div class="field-wide section-stack" id="travel-section" hidden>
+              <h3 class="form-section-title">Reise planen</h3>
+              <fieldset class="opt-group plan-group" id="travel-group">
+                <legend class="sr-only">Anreise &amp; Abreise</legend>
+                <p class="hint">Gilt für alle Personen dieser Anmeldung. Grob: 6–12, 12–18, 18–6 Uhr (Folgetag); der erste Tag beginnt um 6 Uhr.</p>
+                <div class="plan-grid-2">
+                  <div class="plan-endpoint">
+                    <span class="plan-endpoint-label">Anreise</span>
+                    <div class="plan-selects">
+                      <select name="arrivalDay" id="arrival-day" aria-label="Anreisetag"><option value="">Tag: Noch offen</option></select>
+                      <select name="arrivalSlot" id="arrival-slot" aria-label="Anreise-Tageszeit"><option value="">Zeit: Noch offen</option></select>
+                    </div>
+                    <small class="plan-selected" id="arrival-summary" aria-live="polite" hidden></small>
+                  </div>
+                  <div class="plan-endpoint">
+                    <span class="plan-endpoint-label">Abreise</span>
+                    <div class="plan-selects">
+                      <select name="departureDay" id="departure-day" aria-label="Abreisetag"><option value="">Tag: Noch offen</option></select>
+                      <select name="departureSlot" id="departure-slot" aria-label="Abreise-Tageszeit"><option value="">Zeit: Noch offen</option></select>
+                    </div>
+                    <small class="plan-selected" id="departure-summary" aria-live="polite" hidden></small>
+                  </div>
+                </div>
+                <p class="hint">Abreise muss nach Anreise liegen. Beides kann „Noch offen“ bleiben.</p>
+                <p class="hint plan-legacy" id="arrival-legacy" hidden></p>
+                <p class="hint plan-legacy" id="departure-legacy" hidden></p>
+              </fieldset>
+              </div>
+              <details class="field-wide notes-details" id="notes-details">
+                <summary>Nachricht an uns <small>(optional)</small></summary>
+                <label class="field">
+                  <span class="sr-only">Nachricht an uns</span>
+                  <textarea name="notes" maxlength="500" rows="3" placeholder="Salat, Getränke, Musikwunsch, Begleitung …"></textarea>
+                </label>
+              </details>
             </div>
             <label class="checkbox section-gap-sm">
               <input name="newsletter" type="checkbox" checked />
-              <span>Neuigkeiten zur Feier per E-Mail bekommen</span>
+              <span>Newsletter zur Feier per E-Mail bekommen (jederzeit abbestellbar)</span>
             </label>
             <label class="checkbox section-gap-sm" id="privacy-row">
               <input name="privacyAccepted" type="checkbox" required />
               <span>Ich habe die <a href="/datenschutz" target="_blank" rel="noopener">Datenschutzhinweise</a> gelesen und möchte meine Angaben für die Festivalplanung speichern.</span>
             </label>
+            <div class="conflict-panel" id="conflict-panel" role="alert" hidden>
+              <p id="conflict-text">Diese Rückmeldung wurde zwischenzeitlich in einer anderen Sitzung geändert. Deine Eingaben sind noch hier – wähle bewusst, was gelten soll.</p>
+              <div class="form-actions">
+                <button type="button" class="btn btn-ink btn-small" id="conflict-keep">Meine Änderungen behalten</button>
+                <button type="button" class="btn btn-outline btn-small" id="conflict-server">Serverstand übernehmen</button>
+              </div>
+            </div>
             <p class="alert" id="registration-message" role="status" aria-live="polite" hidden></p>
             <div class="form-actions">
               <button class="btn btn-yellow" type="submit" id="registration-submit">Speichern</button>
@@ -158,11 +239,11 @@
         </section>
         <section class="panel" aria-labelledby="festival-data-title">
           <h2 id="festival-data-title">Wann und wo</h2>
-          <ul class="meta-list">
-            <li><span>Termin</span><strong id="data-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</strong></li>
-            <li><span>Ort</span><strong id="data-location">Remseder Straße 21, 49196 Bad Laer</strong></li>
-            <li><span>Bereich</span><strong id="data-location-detail">Linker Teil der Halle (nördlich) · Party-Location</strong></li>
-          </ul>
+          <dl class="meta-list">
+            <div><dt>Termin</dt><dd id="data-dates">Freitag, 30. Juli – Sonntag, 1. August 2027</dd></div>
+            <div><dt>Ort</dt><dd id="data-location">Remseder Straße 21, 49196 Bad Laer</dd></div>
+            <div><dt>Bereich</dt><dd id="data-location-detail">Linker Teil der Halle (nördlich) · Party-Location</dd></div>
+          </dl>
           <div class="alert" id="data-private-info" hidden></div>
           <p class="hint" id="data-contact-line" hidden></p>
         </section>

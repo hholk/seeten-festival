@@ -12,27 +12,43 @@ const LABEL_DEFS = {
 };
 const TOUCH_HOLD_MS = 280;
 const TOUCH_SLOP_PX = 8;
+const AUTO_SCROLL_EDGE = 72;
 
 function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange }) {
   const state = {
     lists: [],
+    archivedLists: [],
     todos: [],
     query: "",
     assignee: "",
     editingId: null,
     dialogChecklist: [],
     loaded: false,
+    loading: true,
+    loadError: "",
     drag: null,
     suppressNextClick: false,
     openQuickAdds: new Set(),
     focusQuickAddListId: null,
     focusTodoId: null,
+    focusSelector: null,
+    openListMenuId: null,
+    openCardMenuId: null,
+    showArchive: false,
     keyboardMoveBusy: false,
   };
 
   const board = document.querySelector("#todo-board");
   const boardWrap = document.querySelector("#todo-board-wrap");
   if (!board || !boardWrap) return { refresh: async () => {} };
+  const toolbar = document.querySelector("#todo-toolbar");
+  const activeFilters = document.querySelector("#todo-active-filters");
+  const clearFiltersButton = document.querySelector("#todo-clear-filters");
+  const archiveToggleButton = document.querySelector("#todo-archive-toggle");
+  const listNav = document.querySelector("#todo-list-nav");
+  const announcer = document.querySelector("#todo-announcer");
+  const archivePanel = document.querySelector("#todo-archive-panel");
+  const prefersReducedMotion = () => Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
 
   function errorMessage(error, fallback) {
     return error?.message || fallback;
@@ -40,6 +56,19 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
 
   function notify(message, type = "ok") {
     setMessage("#todo-message", message, type);
+  }
+
+  function shortTitle(text, max = 48) {
+    const value = String(text || "");
+    return value.length > max ? `${value.slice(0, max - 1)}…` : value;
+  }
+
+  function announce(message) {
+    if (!announcer) return;
+    announcer.textContent = "";
+    window.setTimeout(() => {
+      announcer.textContent = message;
+    }, 30);
   }
 
   function initials(name) {
@@ -133,13 +162,25 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     return button;
   }
 
+  function menuItem(label, action, { danger = false, disabled = false, listId, todoId } = {}) {
+    const button = el("button", `todo-menu-item${danger ? " is-danger" : ""}`, label);
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.dataset.todoAction = action;
+    if (listId) button.dataset.listId = listId;
+    if (todoId) button.dataset.todoId = todoId;
+    button.disabled = Boolean(disabled);
+    return button;
+  }
+
   function buildCard(todo) {
     const card = el("article", `todo-card priority-${todo.priority || "medium"}`);
     card.dataset.todoId = todo.id;
     card.dataset.todoStatus = todo.status;
     card.tabIndex = 0;
-    card.setAttribute("role", "button");
-    card.setAttribute("aria-label", `${todo.title} – Details öffnen. Pfeiltasten verschieben die Karte.`);
+    card.setAttribute("role", "group");
+    card.setAttribute("aria-roledescription", "Karte");
+    card.setAttribute("aria-label", `${todo.title} – Enter öffnet Details, Pfeiltasten verschieben, M öffnet das Kartenmenü.`);
 
     card.append(el("span", "todo-card-title", todo.title));
 
@@ -174,6 +215,26 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       meta.append(avatar);
     }
     if (meta.childElementCount) card.append(meta);
+
+    const menuOpen = state.openCardMenuId === todo.id;
+    const menuButton = el("button", "todo-card-menu-btn", "⋯");
+    menuButton.type = "button";
+    menuButton.dataset.todoAction = "card-menu";
+    menuButton.dataset.todoId = todo.id;
+    menuButton.setAttribute("aria-haspopup", "menu");
+    menuButton.setAttribute("aria-expanded", String(menuOpen));
+    menuButton.setAttribute("aria-label", `Aktionen für Karte „${todo.title}“`);
+    card.append(menuButton);
+
+    const menu = el("div", "todo-card-menu");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", `Aktionen für Karte „${todo.title}“`);
+    menu.hidden = !menuOpen;
+    menu.append(
+      menuItem("Details öffnen", "card-edit", { todoId: todo.id }),
+      menuItem("Karte löschen", "card-delete", { danger: true, todoId: todo.id }),
+    );
+    card.append(menu);
     return card;
   }
 
@@ -222,6 +283,8 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
         input.value = "";
         state.openQuickAdds.add(list.id);
         renderBoard();
+        notify(`Karte „${shortTitle(result?.todo?.title || title)}“ angelegt.`);
+        announce(`Karte „${shortTitle(result?.todo?.title || title)}“ in „${list.title}“ angelegt.`);
         const nextInput = board.querySelector(
           `.todo-quick-add-form:not([hidden]) input[data-list-id="${CSS.escape(list.id)}"]`,
         );
@@ -253,13 +316,149 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     if (typeof onChange === "function") onChange(getSnapshot());
   }
 
-  function renderBoard() {
-    if (!state.loaded) return;
-    notifyChange();
+  function renderBoardState() {
     board.replaceChildren();
-    board.classList.toggle("is-filtering", Boolean(state.query.trim() || state.assignee));
+    if (state.loading) {
+      board.classList.add("is-loading");
+      const wrap = el("div", "todo-loading");
+      wrap.setAttribute("role", "status");
+      wrap.setAttribute("aria-label", "Board wird geladen");
+      for (let i = 0; i < 3; i += 1) {
+        const column = el("div", "todo-skeleton-list");
+        column.append(el("span", "todo-skeleton todo-skeleton-title"), el("span", "todo-skeleton todo-skeleton-card"), el("span", "todo-skeleton todo-skeleton-card"));
+        wrap.append(column);
+      }
+      board.append(wrap);
+      return;
+    }
+    board.classList.remove("is-loading");
+    if (state.loadError) {
+      const panel = el("div", "todo-state todo-state-error");
+      panel.setAttribute("role", "alert");
+      panel.append(el("p", "", state.loadError));
+      const retry = el("button", "btn btn-ink btn-small", "Erneut laden");
+      retry.type = "button";
+      retry.dataset.todoAction = "retry-load";
+      panel.append(retry);
+      board.append(panel);
+      return;
+    }
+    const empty = el("div", "todo-state");
+    empty.append(el("p", "", "Noch keine Listen vorhanden. Lege links die erste Liste an."));
+    board.append(empty);
+  }
+
+  function syncToolbar() {
+    if (activeFilters) {
+      activeFilters.replaceChildren();
+      const chips = [];
+      const query = state.query.trim();
+      if (query) chips.push({ type: "query", label: `Suche: „${query}“` });
+      if (state.assignee) {
+        const selected = [...(assigneeSelect?.options || [])].find((option) => option.value === state.assignee);
+        chips.push({ type: "assignee", label: `Zuständig: ${selected?.textContent || state.assignee}` });
+      }
+      activeFilters.hidden = chips.length === 0;
+      for (const chip of chips) {
+        const node = el("span", "todo-filter-chip");
+        node.append(document.createTextNode(chip.label));
+        const remove = el("button", "todo-filter-chip-remove", "×");
+        remove.type = "button";
+        remove.dataset.filterClear = chip.type;
+        remove.setAttribute("aria-label", `${chip.label} entfernen`);
+        node.append(remove);
+        activeFilters.append(node);
+      }
+    }
+    if (clearFiltersButton) {
+      clearFiltersButton.hidden = !(state.query.trim() || state.assignee);
+    }
+    if (archiveToggleButton) {
+      archiveToggleButton.hidden = state.archivedLists.length === 0;
+      archiveToggleButton.textContent = `Archiv (${state.archivedLists.length})`;
+      archiveToggleButton.setAttribute("aria-expanded", String(state.showArchive));
+    }
+    if (listNav) {
+      listNav.replaceChildren();
+      listNav.hidden = state.lists.length <= 1 || !state.loaded;
+      for (const list of state.lists) {
+        const button = el("button", "todo-list-nav-btn", list.title);
+        button.type = "button";
+        button.dataset.listNav = list.id;
+        listNav.append(button);
+      }
+    }
+    renderArchivePanel();
+  }
+
+  function renderArchivePanel() {
+    if (!archivePanel) return;
+    const hasArchived = state.archivedLists.length > 0;
+    archivePanel.hidden = !(state.showArchive && hasArchived);
+    archivePanel.replaceChildren();
+    if (archivePanel.hidden) return;
+    const head = el("div", "todo-archive-head");
+    head.append(el("h3", "", "Archivierte Listen"));
+    const close = el("button", "btn btn-quiet btn-small", "Schließen");
+    close.type = "button";
+    close.dataset.todoAction = "archive-toggle";
+    head.append(close);
+    archivePanel.append(head);
+    const allTodos = state.todos;
+    for (const list of state.archivedLists) {
+      const row = el("div", "todo-archive-row");
+      const count = Number(list.cardCount ?? allTodos.filter((todo) => todo.status === list.id).length);
+      row.append(el("span", "todo-archive-title", `${list.title} · ${count} Karte${count === 1 ? "" : "n"}`));
+      const actions = el("div", "todo-archive-actions");
+      const restore = el("button", "btn btn-outline btn-small", "Wiederherstellen");
+      restore.type = "button";
+      restore.dataset.todoAction = "restore-list";
+      restore.dataset.listId = list.id;
+      const remove = el("button", "btn btn-quiet btn-small todo-danger-text", "Endgültig löschen");
+      remove.type = "button";
+      remove.dataset.todoAction = "delete-list";
+      remove.dataset.listId = list.id;
+      actions.append(restore, remove);
+      row.append(actions);
+      archivePanel.append(row);
+    }
+  }
+
+  function renderBoard() {
+    if (!state.loaded) {
+      renderBoardState();
+      syncToolbar();
+      return;
+    }
+    board.classList.remove("is-loading");
+    notifyChange();
+    syncToolbar();
     const visible = filteredTodos();
-    const isFiltering = board.classList.contains("is-filtering");
+    const isFiltering = Boolean(state.query.trim() || state.assignee);
+    board.classList.toggle("is-filtering", isFiltering);
+
+    if (isFiltering && visible.length === 0) {
+      board.replaceChildren();
+      const empty = el("div", "todo-state todo-filter-empty");
+      empty.append(el("p", "", "Keine Karten passen zu den aktiven Filtern."));
+      const clear = el("button", "btn btn-outline btn-small", "Filter zurücksetzen");
+      clear.type = "button";
+      clear.dataset.todoAction = "clear-filters";
+      empty.append(clear);
+      board.append(empty);
+      if (state.focusSelector) {
+        const selector = state.focusSelector;
+        state.focusSelector = null;
+        document.querySelector(selector)?.focus();
+      }
+      return;
+    }
+
+    board.replaceChildren();
+    if (!state.lists.length) {
+      renderBoardState();
+      return;
+    }
 
     for (const list of state.lists) {
       const column = el("section", "todo-list");
@@ -273,18 +472,30 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       heading.append(count);
       head.append(heading);
 
-      const actions = el("div", "todo-list-actions");
-      const renameButton = iconButton("✎", `Liste „${list.title}“ umbenennen`, "rename-list");
-      const leftButton = iconButton("←", `Liste „${list.title}“ nach links verschieben`, "move-list-left");
-      const rightButton = iconButton("→", `Liste „${list.title}“ nach rechts verschieben`, "move-list-right");
-      const deleteButton = iconButton("✕", `Liste „${list.title}“ löschen`, "delete-list", "todo-list-delete");
       const listIndex = state.lists.findIndex((item) => item.id === list.id);
-      leftButton.disabled = listIndex <= 0;
-      rightButton.disabled = listIndex >= state.lists.length - 1;
-      deleteButton.disabled = state.lists.length <= 1;
-      actions.append(leftButton, rightButton, renameButton, deleteButton);
-      head.append(actions);
+      const menuOpen = state.openListMenuId === list.id;
+      const menuButton = el("button", "todo-icon-btn todo-list-menu-btn", "⋯");
+      menuButton.type = "button";
+      menuButton.dataset.todoAction = "list-menu";
+      menuButton.dataset.listId = list.id;
+      menuButton.setAttribute("aria-haspopup", "menu");
+      menuButton.setAttribute("aria-expanded", String(menuOpen));
+      menuButton.setAttribute("aria-label", `Listenmenü „${list.title}“`);
+      head.append(menuButton);
       column.append(head);
+
+      const menu = el("div", "todo-list-menu");
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", `Aktionen für Liste „${list.title}“`);
+      menu.hidden = !menuOpen;
+      menu.append(
+        menuItem("Umbenennen", "rename-list", { listId: list.id }),
+        menuItem("Nach links", "move-list-left", { listId: list.id, disabled: listIndex <= 0 }),
+        menuItem("Nach rechts", "move-list-right", { listId: list.id, disabled: listIndex >= state.lists.length - 1 }),
+        menuItem("Archivieren", "archive-list", { listId: list.id }),
+        menuItem("Endgültig löschen", "delete-list", { danger: true, listId: list.id, disabled: state.lists.length <= 1 }),
+      );
+      column.append(menu);
 
       const cards = el("div", "todo-cards");
       cards.dataset.listId = list.id;
@@ -295,9 +506,6 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       for (const todo of items) cards.append(buildCard(todo));
       column.append(cards);
       if (!isFiltering) column.append(buildQuickAdd(list));
-      else if (items.length) {
-        // Im Filtermodus bleibt die Liste schmal und ohne Schnellanlage.
-      }
       board.append(column);
     }
 
@@ -332,6 +540,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
           state.lists.push(result.list);
           renderBoard();
           notify(`Liste „${result.list.title}“ angelegt.`);
+          announce(`Liste „${result.list.title}“ angelegt.`);
           const newColumn = board.querySelector(
             `.todo-list[data-list-id="${CSS.escape(result.list.id)}"]`,
           );
@@ -360,10 +569,49 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       state.focusTodoId = null;
       board.querySelector(`.todo-card[data-todo-id="${CSS.escape(todoId)}"]`)?.focus();
     }
+    if (state.focusSelector) {
+      const selector = state.focusSelector;
+      state.focusSelector = null;
+      document.querySelector(selector)?.focus();
+    }
   }
 
   let dragPlaceholder = null;
   let dragTarget = null;
+  let autoScrollRaf = null;
+  let autoScrollSpeed = 0;
+
+  function stopAutoScroll() {
+    if (autoScrollRaf) cancelAnimationFrame(autoScrollRaf);
+    autoScrollRaf = null;
+    autoScrollSpeed = 0;
+  }
+
+  function updateAutoScroll(clientX) {
+    const rect = boardWrap.getBoundingClientRect();
+    let speed = 0;
+    if (clientX < rect.left + AUTO_SCROLL_EDGE && boardWrap.scrollLeft > 0) {
+      speed = -Math.ceil(((rect.left + AUTO_SCROLL_EDGE - clientX) / AUTO_SCROLL_EDGE) * 18);
+    } else if (
+      clientX > rect.right - AUTO_SCROLL_EDGE &&
+      boardWrap.scrollLeft + boardWrap.clientWidth < boardWrap.scrollWidth - 1
+    ) {
+      speed = Math.ceil(((clientX - (rect.right - AUTO_SCROLL_EDGE)) / AUTO_SCROLL_EDGE) * 18);
+    }
+    autoScrollSpeed = speed;
+    if (!speed || autoScrollRaf) return;
+    const step = () => {
+      if (!state.drag?.lifted || !autoScrollSpeed) {
+        autoScrollRaf = null;
+        return;
+      }
+      const before = boardWrap.scrollLeft;
+      boardWrap.scrollLeft = Math.max(0, before + autoScrollSpeed);
+      if (boardWrap.scrollLeft !== before) placeholderFromCurrentDrag();
+      autoScrollRaf = requestAnimationFrame(step);
+    };
+    autoScrollRaf = requestAnimationFrame(step);
+  }
 
   function clearDropPlaceholder() {
     if (dragPlaceholder && dragPlaceholder.parentElement) dragPlaceholder.remove();
@@ -453,11 +701,13 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     drag.lastY = clientY;
     drag.ghost.style.transform = `translate3d(${clientX - drag.offsetX}px, ${clientY - drag.offsetY}px, 0)`;
     placeholderFromCurrentDrag();
+    updateAutoScroll(clientX);
   }
 
   function finishDrag(commit) {
     const drag = state.drag;
     if (!drag) return;
+    stopAutoScroll();
     let target = null;
     if (commit && dragPlaceholder && dragPlaceholder.parentElement) {
       const cards = dragPlaceholder.parentElement;
@@ -484,6 +734,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     }, 0);
     state.drag = null;
     if (!target) return;
+    const fallback = state.todos.map((todo) => ({ ...todo }));
     const oldListId = drag.oldListId;
     const changedList = target.listId !== oldListId;
     if (changedList) {
@@ -496,10 +747,19 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     applyOrder(target.listId, targetVisible);
     drag.todo.status = target.listId;
     drag.todo.position = insertAt;
+    state.focusTodoId = drag.todo.id;
     renderBoard();
-    commitMove(drag.todo, target.listId, insertAt).catch(async (error) => {
-      notify(errorMessage(error, "Verschieben fehlgeschlagen."), "error");
-      await refresh({ silent: true });
+    const title = drag.todo.title;
+    const listTitle = state.lists.find((list) => list.id === target.listId)?.title || target.listId;
+    queueMove(drag.todo.id, target.listId, insertAt, fallback).then(async (result) => {
+      if (result.ok) {
+        announce(`„${shortTitle(title)}“ verschoben nach „${listTitle}“, Position ${insertAt + 1}.`);
+      } else {
+        notify(errorMessage(result.error, "Verschieben fehlgeschlagen."), "error");
+        announce("Verschieben fehlgeschlagen. Vorheriger Stand wiederhergestellt.");
+        state.focusTodoId = drag.todo.id;
+        renderBoard();
+      }
     });
   }
 
@@ -510,50 +770,109 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       .map((todo) => todo.id);
   }
 
-  async function commitMove(todo, listId, position) {
-    const result = await api(`/admin/api/todos/${todo.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({ expectedRevision: todo.revision, status: listId, position }),
-    });
-    if (result?.todo) replaceTodo(result.todo);
-    // Geschwisterkarten wurden serverseitig neu positioniert/revidiert: frisch laden.
-    await refresh({ silent: true });
+  const moveQueues = new Map();
+
+  // Koalesziert schnelle Mehrfach-Moves derselben Karte: der laufende Request
+  // nutzt die frische Server-Revision, der letzte Zielwunsch wird danach gesendet.
+  function queueMove(todoId, listId, position, fallbackTodos = null) {
+    const existing = moveQueues.get(todoId);
+    if (existing) {
+      existing.queued = { listId, position };
+      if (fallbackTodos && !existing.fallback) existing.fallback = fallbackTodos;
+      return existing.promise;
+    }
+    const entry = { queued: null, promise: null, fallback: fallbackTodos };
+    moveQueues.set(todoId, entry);
+    entry.promise = (async () => {
+      let target = { listId, position };
+      let ok = true;
+      let error = null;
+      while (target) {
+        const todo = findTodo(todoId);
+        if (!todo) {
+          ok = false;
+          error = new Error("Karte nicht gefunden.");
+          break;
+        }
+        try {
+          const result = await api(`/admin/api/todos/${todoId}`, {
+            method: "PATCH",
+            body: JSON.stringify({ expectedRevision: todo.revision, status: target.listId, position: target.position }),
+          });
+          if (result?.todo) replaceTodo(result.todo);
+        } catch (caught) {
+          ok = false;
+          error = caught;
+          entry.queued = null;
+          let refreshed = true;
+          try {
+            await refresh({ silent: true });
+          } catch {
+            refreshed = false;
+          }
+          if (!refreshed && entry.fallback) {
+            state.todos = entry.fallback;
+            renderBoard();
+          }
+          break;
+        }
+        target = entry.queued;
+        entry.queued = null;
+      }
+      if (ok) {
+        try {
+          await refresh({ silent: true });
+        } catch {
+          // Optimistischer Stand bleibt; nächster Refresh gleicht ab.
+        }
+      }
+      moveQueues.delete(todoId);
+      return { ok, error };
+    })();
+    return entry.promise;
   }
 
   // Barrierefreie Alternative zu Drag/Drop: fokussierte Karte mit Pfeiltasten
   // zwischen Listen (links/rechts) und innerhalb einer Liste (hoch/runter) bewegen.
   async function moveTodoByKeyboard(todo, key) {
-    if (state.keyboardMoveBusy) return;
     const move = computeTodoKeyboardMove({ lists: state.lists, todos: state.todos, todo, key });
     if (!move.ok) {
       notify(move.message, "error");
+      announce(move.message);
       return;
     }
     const { targetListId, targetPosition } = move;
-    state.keyboardMoveBusy = true;
+    const fallback = state.todos.map((item) => ({ ...item }));
+    const previous = { status: todo.status, position: todo.position };
+    const oldListId = todo.status;
+    if (oldListId !== targetListId) {
+      applyOrder(oldListId, visibleIdsForList(oldListId).filter((id) => id !== todo.id));
+    }
+    const targetVisible = visibleIdsForList(targetListId).filter((id) => id !== todo.id);
+    const insertAt = Math.min(targetPosition, targetVisible.length);
+    targetVisible.splice(insertAt, 0, todo.id);
+    applyOrder(targetListId, targetVisible);
+    todo.status = targetListId;
+    todo.position = insertAt;
     state.focusTodoId = todo.id;
-    try {
-      const result = await api(`/admin/api/todos/${todo.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ status: targetListId, position: targetPosition, expectedRevision: todo.revision }),
-      });
-      if (result?.todo) replaceTodo(result.todo);
-      // Frische Geschwister-Positionen/Revisionen laden und Fokus auf der Karte halten.
-      await refresh({ silent: true });
-      const listTitle = state.lists.find((list) => list.id === targetListId)?.title || targetListId;
-      notify(`„${todo.title}“ verschoben nach „${listTitle}“ (Position ${targetPosition + 1}).`);
-    } catch (error) {
-      notify(errorMessage(error, "Verschieben fehlgeschlagen."), "error");
-      await refresh({ silent: true }).catch(() => {});
-      state.focusTodoId = todo.id;
-      renderBoard();
-    } finally {
-      state.keyboardMoveBusy = false;
+    renderBoard();
+    const listTitle = state.lists.find((list) => list.id === targetListId)?.title || targetListId;
+    const result = await queueMove(todo.id, targetListId, insertAt, fallback);
+    state.focusTodoId = todo.id;
+    renderBoard();
+    if (result.ok) {
+      notify(`„${shortTitle(todo.title)}“ verschoben nach „${listTitle}“ (Position ${insertAt + 1}).`);
+      announce(`„${shortTitle(todo.title)}“ verschoben nach „${listTitle}“, Position ${insertAt + 1}.`);
+    } else {
+      notify(errorMessage(result.error, "Verschieben fehlgeschlagen."), "error");
+      announce("Verschieben fehlgeschlagen. Vorheriger Stand wiederhergestellt.");
+      void previous;
     }
   }
 
   function startPointerDrag(event, todo, card) {
     if (state.query.trim() || state.assignee) return;
+    if (!todo) return;
     const isTouch = event.pointerType === "touch";
     if (event.button !== undefined && event.button !== 0 && !isTouch) return;
     state.drag = {
@@ -585,6 +904,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   board.addEventListener("pointerdown", (event) => {
     state.suppressNextClick = false;
     if (state.drag) return;
+    if (event.target.closest(".todo-card-menu-btn, .todo-card-menu, .todo-quick-add, .todo-list-menu, input, button, textarea, select")) return;
     const card = event.target.closest(".todo-card");
     if (!card) return;
     startPointerDrag(event, findTodo(card.dataset.todoId), card);
@@ -600,12 +920,10 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       const dy = event.clientY - drag.startY;
       if (Math.hypot(dx, dy) > TOUCH_SLOP_PX) {
         if (drag.isTouch) {
-          // Scrollgeste: kein Drag starten, Timer abbrechen.
           clearTimeout(drag.timer);
           state.drag = null;
           return;
         }
-        // Maus: kurzer Zug startet den Drag sofort.
         clearTimeout(drag.timer);
         drag.timer = null;
         beginDrag(event, drag);
@@ -639,6 +957,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     const drag = state.drag;
     if (!drag || event.pointerId !== drag.pointerId) return;
     clearTimeout(drag.timer);
+    stopAutoScroll();
     if (drag.pending || !drag.lifted) {
       state.drag = null;
       return;
@@ -649,10 +968,22 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   board.addEventListener("keydown", (event) => {
     const card = event.target.closest(".todo-card");
     if (!card) return;
+    if (event.target.closest(".todo-card-menu")) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       const todo = findTodo(card.dataset.todoId);
       if (todo) openDialog(todo);
+      return;
+    }
+    if (event.key === "m" || event.key === "M") {
+      const todo = findTodo(card.dataset.todoId);
+      if (todo) {
+        event.preventDefault();
+        state.openCardMenuId = state.openCardMenuId === todo.id ? null : todo.id;
+        state.openListMenuId = null;
+        state.focusSelector = `[data-todo-action="card-edit"][data-todo-id="${CSS.escape(todo.id)}"]`;
+        renderBoard();
+      }
       return;
     }
     if (
@@ -679,29 +1010,48 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     { passive: false },
   );
 
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (dialog?.open) return;
+    if (!state.openListMenuId && !state.openCardMenuId) return;
+    const listId = state.openListMenuId;
+    const todoId = state.openCardMenuId;
+    state.openListMenuId = null;
+    state.openCardMenuId = null;
+    state.focusSelector = listId
+      ? `[data-todo-action="list-menu"][data-list-id="${CSS.escape(listId)}"]`
+      : `[data-todo-action="card-menu"][data-todo-id="${CSS.escape(todoId)}"]`;
+    renderBoard();
+  });
+
   async function toggleListOrder(listId, direction) {
     const index = state.lists.findIndex((list) => list.id === listId);
     const nextIndex = index + direction;
     if (index < 0 || nextIndex < 0 || nextIndex >= state.lists.length) return;
+    const item = state.lists[index];
     const previous = state.lists.map((list) => ({ ...list }));
-    const [item] = state.lists.splice(index, 1);
+    state.lists.splice(index, 1);
     state.lists.splice(nextIndex, 0, item);
+    state.openListMenuId = null;
     renderBoard();
     try {
       await api(`/admin/api/todo-lists/${encodeURIComponent(listId)}`, {
         method: "PATCH",
-        body: JSON.stringify({ position: nextIndex, expectedRevision: state.lists[index]?.revision }),
+        body: JSON.stringify({ position: nextIndex, expectedRevision: item.revision }),
       });
       await refresh({ silent: true });
+      announce(`Liste „${item.title}“ verschoben.`);
     } catch (error) {
       state.lists = previous;
-      await refresh({ silent: true });
+      await refresh({ silent: true }).catch(() => renderBoard());
       notify(errorMessage(error, "Liste konnte nicht verschoben werden."), "error");
+      announce("Liste konnte nicht verschoben werden.");
     }
   }
 
-  function startListRename(list, head) {
-    if (head.querySelector(".todo-list-rename-form")) return;
+  function startListRename(list, column) {
+    const head = column?.querySelector(".todo-list-head");
+    if (!head || head.querySelector(".todo-list-rename-form")) return;
     head.replaceChildren();
     const form = el("form", "todo-list-rename-form");
     form.noValidate = true;
@@ -731,6 +1081,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
         if (index >= 0) state.lists[index] = result.list;
         renderBoard();
         notify("Liste umbenannt.");
+        announce(`Liste umbenannt in „${result.list.title}“.`);
       } catch (error) {
         notify(errorMessage(error, "Liste konnte nicht umbenannt werden."), "error");
         input.focus();
@@ -741,6 +1092,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     input.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        state.focusSelector = `[data-todo-action="list-menu"][data-list-id="${CSS.escape(list.id)}"]`;
         renderBoard();
       }
     });
@@ -749,57 +1101,197 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     input.select();
   }
 
+  async function archiveList(list) {
+    if (!confirm(`Liste „${list.title}“ archivieren? Die Karten bleiben erhalten und können wiederhergestellt werden.`)) return;
+    try {
+      await api(`/admin/api/todo-lists/${encodeURIComponent(list.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ archived: true, expectedRevision: list.revision }),
+      });
+      state.openListMenuId = null;
+      state.openQuickAdds.delete(list.id);
+      await refresh({ silent: true });
+      notify(`Liste „${list.title}“ archiviert.`);
+      announce(`Liste „${list.title}“ archiviert. Wiederherstellen über das Archiv möglich.`);
+    } catch (error) {
+      notify(errorMessage(error, "Liste konnte nicht archiviert werden."), "error");
+      await refresh({ silent: true }).catch(() => {});
+    }
+  }
+
+  async function restoreList(list) {
+    try {
+      await api(`/admin/api/todo-lists/${encodeURIComponent(list.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ archived: false, expectedRevision: list.revision }),
+      });
+      await refresh({ silent: true });
+      notify(`Liste „${list.title}“ wiederhergestellt.`);
+      announce(`Liste „${list.title}“ wiederhergestellt.`);
+      state.focusSelector = `[data-todo-action="list-menu"][data-list-id="${CSS.escape(list.id)}"]`;
+      renderBoard();
+    } catch (error) {
+      notify(errorMessage(error, "Liste konnte nicht wiederhergestellt werden."), "error");
+      await refresh({ silent: true }).catch(() => {});
+    }
+  }
+
   async function deleteList(list) {
-    const first = state.lists.find((item) => item.id !== list.id);
-    if (!first) return;
+    const first = state.lists.find((item) => item.id !== list.id && !item.archived_at) || state.lists.find((item) => item.id !== list.id);
+    if (!first) {
+      notify("Mindestens eine Liste muss bestehen bleiben.", "error");
+      return;
+    }
     const count = state.todos.filter((todo) => todo.status === list.id).length;
     const message =
-      `Liste „${list.title}“ wirklich löschen?` +
+      `Liste „${list.title}“ endgültig löschen?` +
       (count
         ? ` ${count} Karte${count === 1 ? "" : "n"} ${count === 1 ? "wird" : "werden"} nach „${first.title}“ verschoben.`
-        : "");
+        : "") +
+      " Das kann nicht rückgängig gemacht werden.";
     if (!confirm(message)) return;
     try {
       await api(`/admin/api/todo-lists/${encodeURIComponent(list.id)}`, { method: "DELETE" });
+      state.openListMenuId = null;
       await refresh({ silent: true });
       notify(count ? `Liste gelöscht, ${count} Karte${count === 1 ? "" : "n"} nach „${first.title}“ verschoben.` : "Liste gelöscht.");
+      announce(`Liste „${list.title}“ gelöscht.`);
     } catch (error) {
       notify(errorMessage(error, "Liste konnte nicht gelöscht werden."), "error");
+      await refresh({ silent: true }).catch(() => {});
     }
+  }
+
+  async function deleteCard(todo) {
+    if (!confirm(`Karte „${todo.title}“ wirklich löschen?`)) return;
+    try {
+      await api(`/admin/api/todos/${todo.id}`, { method: "DELETE" });
+      state.todos = state.todos.filter((item) => item.id !== todo.id);
+      state.openCardMenuId = null;
+      state.focusTodoId = null;
+      if (state.editingId === todo.id) {
+        state.editingId = null;
+        dialog?.close();
+      }
+      renderBoard();
+      notify("Karte gelöscht.");
+      announce(`Karte „${shortTitle(todo.title)}“ gelöscht.`);
+    } catch (error) {
+      notify(errorMessage(error, "Löschen fehlgeschlagen."), "error");
+    }
+  }
+
+  function clearFilters() {
+    state.query = "";
+    state.assignee = "";
+    if (searchInput) searchInput.value = "";
+    if (assigneeSelect) assigneeSelect.value = "";
+    renderBoard();
+    announce("Filter zurückgesetzt.");
+  }
+
+  async function handleAction(button, event) {
+    const action = button.dataset.todoAction;
+    if (!action) return false;
+    const listId = button.dataset.listId || button.closest(".todo-list")?.dataset.listId;
+    const list =
+      state.lists.find((item) => item.id === listId) || state.archivedLists.find((item) => item.id === listId);
+    const todoId = button.dataset.todoId || button.closest(".todo-card")?.dataset.todoId;
+    const todo = todoId ? findTodo(todoId) : null;
+    if (action === "quick-open" && listId) {
+      state.openQuickAdds.add(listId);
+      state.focusQuickAddListId = listId;
+      const wrapper = button.closest(".todo-quick-add");
+      const form = wrapper?.querySelector(".todo-quick-add-form");
+      if (form) {
+        button.hidden = true;
+        form.hidden = false;
+        form.querySelector("input")?.focus();
+      }
+      return true;
+    }
+    if (action === "list-menu" && list) {
+      event?.stopPropagation();
+      const opening = state.openListMenuId !== list.id;
+      state.openListMenuId = opening ? list.id : null;
+      state.openCardMenuId = null;
+      if (opening) state.focusSelector = `[data-todo-action="rename-list"][data-list-id="${CSS.escape(list.id)}"]`;
+      else state.focusSelector = `[data-todo-action="list-menu"][data-list-id="${CSS.escape(list.id)}"]`;
+      renderBoard();
+      return true;
+    }
+    if (action === "card-menu" && todo) {
+      event?.stopPropagation();
+      const opening = state.openCardMenuId !== todo.id;
+      state.openCardMenuId = opening ? todo.id : null;
+      state.openListMenuId = null;
+      if (opening) state.focusSelector = `[data-todo-action="card-edit"][data-todo-id="${CSS.escape(todo.id)}"]`;
+      else state.focusSelector = `[data-todo-action="card-menu"][data-todo-id="${CSS.escape(todo.id)}"]`;
+      renderBoard();
+      return true;
+    }
+    if (action === "card-edit" && todo) {
+      state.openCardMenuId = null;
+      openDialog(todo);
+      return true;
+    }
+    if (action === "card-delete" && todo) {
+      state.openCardMenuId = null;
+      await deleteCard(todo);
+      return true;
+    }
+    if (action === "rename-list" && list) {
+      state.openListMenuId = null;
+      renderBoard();
+      const column = board.querySelector(`.todo-list[data-list-id="${CSS.escape(list.id)}"]`);
+      if (column) startListRename(list, column);
+      return true;
+    }
+    if (action === "move-list-left" && list) {
+      await toggleListOrder(list.id, -1);
+      return true;
+    }
+    if (action === "move-list-right" && list) {
+      await toggleListOrder(list.id, 1);
+      return true;
+    }
+    if (action === "archive-list" && list) {
+      await archiveList(list);
+      return true;
+    }
+    if (action === "restore-list" && list) {
+      await restoreList(list);
+      return true;
+    }
+    if (action === "delete-list" && list) {
+      await deleteList(list);
+      return true;
+    }
+    if (action === "clear-filters") {
+      clearFilters();
+      return true;
+    }
+    if (action === "archive-toggle") {
+      state.showArchive = !state.showArchive;
+      syncToolbar();
+      return true;
+    }
+    if (action === "retry-load") {
+      try {
+        await refresh();
+        announce("Board neu geladen.");
+      } catch {
+        // Fehleranzeige bleibt stehen.
+      }
+      return true;
+    }
+    return false;
   }
 
   board.addEventListener("click", async (event) => {
     const actionButton = event.target.closest("[data-todo-action]");
     if (actionButton) {
-      const action = actionButton.dataset.todoAction;
-      const listId = actionButton.dataset.listId || actionButton.closest(".todo-list")?.dataset.listId;
-      const list = state.lists.find((item) => item.id === listId);
-      if (action === "quick-open") {
-        const wrapper = actionButton.closest(".todo-quick-add");
-        const form = wrapper.querySelector(".todo-quick-add-form");
-        state.openQuickAdds.add(listId);
-        state.focusQuickAddListId = listId;
-        actionButton.hidden = true;
-        form.hidden = false;
-        form.querySelector("input")?.focus();
-        return;
-      }
-      if (action === "rename-list" && list) {
-        startListRename(list, actionButton.closest(".todo-list-head"));
-        return;
-      }
-      if (action === "move-list-left" && list) {
-        await toggleListOrder(list.id, -1);
-        return;
-      }
-      if (action === "move-list-right" && list) {
-        await toggleListOrder(list.id, 1);
-        return;
-      }
-      if (action === "delete-list" && list) {
-        await deleteList(list);
-        return;
-      }
+      if (await handleAction(actionButton, event)) return;
       return;
     }
     const card = event.target.closest(".todo-card");
@@ -810,6 +1302,51 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     }
     const todo = findTodo(card.dataset.todoId);
     if (todo) openDialog(todo);
+  });
+
+  toolbar?.addEventListener("click", async (event) => {
+    const clearChip = event.target.closest("[data-filter-clear]");
+    if (clearChip) {
+      if (clearChip.dataset.filterClear === "query") {
+        state.query = "";
+        if (searchInput) searchInput.value = "";
+      } else {
+        state.assignee = "";
+        if (assigneeSelect) assigneeSelect.value = "";
+      }
+      renderBoard();
+      return;
+    }
+    const navButton = event.target.closest("[data-list-nav]");
+    if (navButton) {
+      const column = board.querySelector(`.todo-list[data-list-id="${CSS.escape(navButton.dataset.listNav)}"]`);
+      column?.scrollIntoView({
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+        inline: "start",
+        block: "nearest",
+      });
+      column?.querySelector(".todo-card, .todo-add-card-btn")?.focus({ preventScroll: true });
+      return;
+    }
+    const actionButton = event.target.closest("[data-todo-action]");
+    if (actionButton) await handleAction(actionButton, event);
+  });
+
+  archivePanel?.addEventListener("click", async (event) => {
+    const actionButton = event.target.closest("[data-todo-action]");
+    if (actionButton) await handleAction(actionButton, event);
+  });
+
+  document.addEventListener("click", (event) => {
+    if (!state.openListMenuId && !state.openCardMenuId) return;
+    if (event.target.closest(".todo-list-menu, .todo-card-menu, [data-todo-action='list-menu'], [data-todo-action='card-menu']")) return;
+    const listId = state.openListMenuId;
+    const todoId = state.openCardMenuId;
+    state.openListMenuId = null;
+    state.openCardMenuId = null;
+    void listId;
+    void todoId;
+    renderBoard();
   });
 
   // ---------------------------------------------------------------------
@@ -860,6 +1397,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   // ---------------------------------------------------------------------
   const dialog = document.querySelector("#todo-dialog");
   const form = document.querySelector("#todo-edit-form");
+  const dialogProgress = document.querySelector("#todo-dialog-progress");
 
   function dialogInput(name) {
     return form?.elements?.[name];
@@ -923,6 +1461,13 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     dialogInput("title")?.focus();
   }
 
+  function renderDialogProgress() {
+    if (!dialogProgress) return;
+    const total = state.dialogChecklist.length;
+    const done = state.dialogChecklist.filter((item) => item.done).length;
+    dialogProgress.textContent = total ? `${done}/${total} erledigt` : "Noch keine Punkte";
+  }
+
   function renderDialogChecklist() {
     const list = document.querySelector("#todo-checklist-list");
     if (!list) return;
@@ -942,6 +1487,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
           todo.checklist = state.dialogChecklist.map((entry) => ({ ...entry, done: Boolean(entry.done) }));
           renderBoard();
         }
+        renderDialogProgress();
         saveDialog({ quiet: true }).then(() => renderDialogChecklist());
       });
       const text = el("span", "todo-checklist-text", item.text);
@@ -961,6 +1507,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       li.append(checkbox, text, remove);
       list.append(li);
     }
+    renderDialogProgress();
   }
 
   let dialogSaveChain = Promise.resolve();
@@ -982,6 +1529,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
         if (result?.todo) replaceTodo(result.todo);
         if (!quiet) {
           notify("Karte gespeichert.");
+          announce(`Karte „${payload.title.trim()}“ gespeichert.`);
           dialog?.close();
           state.editingId = null;
           renderBoard();
@@ -1001,6 +1549,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
             "error",
           );
           notify("Konflikt: Karte wurde zwischenzeitlich geändert, Stand neu geladen.", "error");
+          announce("Konflikt: Karte wurde zwischenzeitlich geändert. Aktueller Stand geladen.");
           return false;
         }
         setMessage("#todo-dialog-message", errorMessage(error, "Speichern fehlgeschlagen."), "error");
@@ -1072,31 +1621,33 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   });
   document.querySelector("#todo-delete")?.addEventListener("click", async () => {
     const todo = findTodo(state.editingId);
-    if (!todo || !confirm(`Karte „${todo.title}“ wirklich löschen?`)) return;
-    try {
-      await api(`/admin/api/todos/${todo.id}`, { method: "DELETE" });
-      state.todos = state.todos.filter((item) => item.id !== todo.id);
-      state.editingId = null;
-      dialog?.close();
-      renderBoard();
-      notify("Karte gelöscht.");
-    } catch (error) {
-      setMessage("#todo-dialog-message", errorMessage(error, "Löschen fehlgeschlagen."), "error");
-    }
+    if (!todo) return;
+    await deleteCard(todo);
   });
 
   // ---------------------------------------------------------------------
   // Daten laden
   // ---------------------------------------------------------------------
   async function refresh({ silent = false } = {}) {
+    if (!state.loaded) {
+      state.loading = true;
+      state.loadError = "";
+      renderBoard();
+    }
     try {
       const data = await api("/admin/api/todos");
       state.lists = data.lists || [];
+      state.archivedLists = data.archivedLists || [];
       state.todos = data.todos || [];
       state.loaded = true;
+      state.loading = false;
+      state.loadError = "";
       renderBoard();
       if (!silent) notify("");
     } catch (error) {
+      state.loading = false;
+      if (!state.loaded) state.loadError = errorMessage(error, "Todos konnten nicht geladen werden.");
+      renderBoard();
       if (!silent) notify(errorMessage(error, "Todos konnten nicht geladen werden."), "error");
       throw error;
     }
@@ -1114,6 +1665,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     };
   }
 
+  renderBoard();
   return { refresh, openCard, getSnapshot };
 }
 

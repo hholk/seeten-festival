@@ -103,6 +103,13 @@
 
         <section class="admin-pane" id="pane-overview">
           <div class="kpis" id="stats-grid"></div>
+          <div class="panel plan-panel" id="plan-panel" aria-labelledby="plan-title">
+            <div class="panel-head">
+              <h2 id="plan-title">Anreise, Abreise &amp; Mahlzeiten</h2>
+              <span class="panel-meta" id="plan-meta"></span>
+            </div>
+            <div id="plan-content"></div>
+          </div>
           <div class="cards cards-main">
             <div class="panel">
               <div class="panel-head">
@@ -134,6 +141,7 @@
               </div>
               <ul class="bars" id="food-breakdown"></ul>
               <p class="hint section-gap-sm" id="dietary-notes-summary"></p>
+              <p class="hint">Essen und Schlafen werden je Anmeldung (Gruppenangabe) gezählt, nicht als personenscharfe Aufteilung. Allergien stehen nur als Freitext der Gruppe vor.</p>
             </div>
           </div>
           <div class="panel">
@@ -227,6 +235,22 @@
                   <span>Termin</span>
                   <input name="dates" type="text" maxlength="120" placeholder="Freitag, 30. Juli – Sonntag, 1. August 2027" />
                 </label>
+                <div class="field field-wide">
+                  <span>Festivaltage (genau 3 Tage, aufsteigend)</span>
+                  <div class="plan-days-row">
+                    <input name="day1" type="date" aria-label="Festivaltag 1" />
+                    <input name="day2" type="date" aria-label="Festivaltag 2" />
+                    <input name="day3" type="date" aria-label="Festivaltag 3" />
+                  </div>
+                </div>
+                <div class="field field-wide">
+                  <span>Mahlzeiten (Näherungswerte für die Schätzung)</span>
+                  <div class="plan-days-row">
+                    <label class="field"><span>Frühstück</span><input name="mealBreakfast" type="time" /></label>
+                    <label class="field"><span>Mittagessen</span><input name="mealLunch" type="time" /></label>
+                    <label class="field"><span>Abendessen</span><input name="mealDinner" type="time" /></label>
+                  </div>
+                </div>
                 <label class="field">
                   <span>Ort</span>
                   <input name="location" type="text" maxlength="160" placeholder="Remseder Straße 21, 49196 Bad Laer" />
@@ -380,23 +404,29 @@
 
         <section class="admin-pane" id="pane-todos" hidden>
           <section class="todo-board-section" aria-label="Todo-Board">
-            <div class="todo-toolbar">
+            <div class="todo-toolbar" id="todo-toolbar" role="toolbar" aria-label="Board-Werkzeuge">
               <div class="todo-filter-field todo-search-field">
                 <label class="todo-filter-label" for="todo-search">Suche</label>
                 <input type="search" id="todo-search" placeholder="Titel, Beschreibung, Person …" autocomplete="off" />
               </div>
-              <div class="todo-filter-field">
+              <div class="todo-filter-field todo-assignee-field">
                 <label class="todo-filter-label" for="todo-filter-assignee">Zuständig</label>
                 <select id="todo-filter-assignee">
                   <option value="">Alle Zuständigen</option>
                 </select>
               </div>
+              <div class="todo-active-filters" id="todo-active-filters" hidden></div>
+              <button type="button" class="btn btn-quiet btn-small todo-clear-filters" id="todo-clear-filters" data-todo-action="clear-filters" hidden>Filter zurücksetzen</button>
+              <button type="button" class="btn btn-outline btn-small todo-archive-toggle" id="todo-archive-toggle" data-todo-action="archive-toggle" hidden></button>
             </div>
             <p class="alert" id="todo-message" role="status" hidden></p>
-            <p class="hint" id="todo-keyboard-hint">Tastatur: Karte fokussieren, Pfeiltasten verschieben innerhalb/zwischen Listen, Enter öffnet die Details.</p>
-            <div class="todo-board-wrap" id="todo-board-wrap">
+            <p class="sr-only" id="todo-keyboard-hint">Tastatur: Karte fokussieren, Pfeiltasten verschieben innerhalb/zwischen Listen, Enter öffnet die Details.</p>
+            <p class="sr-only" id="todo-announcer" aria-live="polite" aria-atomic="true"></p>
+            <div class="todo-list-nav" id="todo-list-nav" aria-label="Listen auswählen"></div>
+            <div class="todo-board-wrap" id="todo-board-wrap" tabindex="0" role="region" aria-label="Todo-Board, horizontal scrollbar">
               <div class="todo-board" id="todo-board" aria-label="Todo-Listen" aria-describedby="todo-keyboard-hint"></div>
             </div>
+            <section class="todo-archive-panel" id="todo-archive-panel" aria-label="Archivierte Listen" hidden></section>
           </section>
         </section>
 
@@ -529,7 +559,7 @@
           </div>
         </fieldset>
         <fieldset class="todo-dialog-section">
-          <legend>Checkliste</legend>
+          <legend>Checkliste <span class="todo-dialog-progress" id="todo-dialog-progress"></span></legend>
           <ul class="todo-checklist-list" id="todo-checklist-list"></ul>
           <div id="todo-checklist-add-form" class="todo-checklist-add">
             <input name="checklist_text" type="text" maxlength="200" placeholder="Neuer Punkt …" autocomplete="off" aria-label="Neuer Checklisten-Punkt" />

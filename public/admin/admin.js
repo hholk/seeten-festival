@@ -72,6 +72,7 @@ function showPane(name) {
   $$(".admin-pane").forEach((pane) => {
     pane.hidden = pane.id !== `pane-${name}`;
   });
+  document.body.classList.toggle("is-todos-view", name === "todos");
 }
 
 function setMessage(selector, message, type = "ok") {
@@ -104,7 +105,7 @@ function renderBars(containerSelector, counts, labels, metaSelector) {
   const max = Math.max(1, ...values);
   if (metaSelector) {
     const meta = $(metaSelector);
-    if (meta) meta.textContent = total ? `${total} Antworten` : "Noch keine Daten";
+    if (meta) meta.textContent = total ? `${total} Anmeldungen (Gruppenangabe)` : "Noch keine Daten";
   }
   $(containerSelector).replaceChildren(
     ...Object.values(labels).map((label, index) => {
@@ -379,6 +380,102 @@ function statusBadge(attendance) {
   if (attendance === "zugesagt") return el("span", "badge badge-yes", "zugesagt");
   if (attendance === "abgesagt") return el("span", "badge badge-no", "abgesagt");
   return el("span", "badge badge-warn", "noch offen");
+}
+
+function renderPlan(plan) {
+  const container = $("#plan-content");
+  const meta = $("#plan-meta");
+  if (!container) return;
+  container.replaceChildren();
+  if (!plan) {
+    if (meta) meta.textContent = "";
+    container.append(el("p", "hint", "Anreise- und Mahlzeitendaten konnten nicht geladen werden."));
+    return;
+  }
+  const totals = plan.totals || {};
+  if (meta) meta.textContent = `${totals.totalAttendees ?? 0} zugesagte Personen`;
+  const summary = el("p", "plan-summary");
+  summary.textContent =
+    `Zugesagte Personen: ${totals.totalAttendees ?? 0} · vollständig geplant: ${totals.fullyPlannedAttendees ?? 0} · ` +
+    `nur ein Ende bekannt: ${totals.partialAttendees ?? 0} · ohne/Alt-Freitext: ${totals.unresolvedAttendees ?? 0} · ` +
+    `Zeit nicht vollständig geklärt: ${totals.timingUnknownAttendees ?? 0} · ` +
+    `alle registrierten Personen (inkl. offen/abgesagt): ${totals.totalGuests ?? 0}`;
+  container.append(summary);
+  const hint = el("p", "hint");
+  hint.textContent =
+    "Grobe Schätzung: Anreise/Abreise werden nur aus den gewählten Tageszeiten berechnet, nie aus Freitext geraten. " +
+    "Alle Personen einer Anmeldung teilen sich deren Zeitangabe. Mahlzeiten: Minimum = sicher anwesend, Maximum = sicher + möglich; " +
+    "Personen mit unvollständiger Zeitangabe stehen separat unter „Unklar“ und sind nicht im Maximum enthalten. " +
+    (plan.rules?.slots || "");
+  container.append(hint);
+
+  const makeTable = (heading, rows, cellFn, columns) => {
+    const block = el("div", "plan-block");
+    block.append(el("h3", "", heading));
+    const wrap = el("div", "table-wrap");
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const column of ["Tag", ...columns]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = column;
+      headRow.append(th);
+    }
+    thead.append(headRow);
+    const tbody = document.createElement("tbody");
+    for (const row of rows) {
+      const tr = document.createElement("tr");
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = row.label;
+      tr.append(th);
+      for (const value of cellFn(row)) {
+        const td = document.createElement("td");
+        td.textContent = String(value);
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    wrap.append(table);
+    block.append(wrap);
+    return block;
+  };
+
+  const slotKeys = ["morning", "afternoon", "night"];
+  const slotLabels = ["Vormittag", "Nachmittag", "Abend/Nacht"];
+  const grid = el("div", "plan-grid");
+  grid.append(
+    makeTable(
+      "Anreisen (Personen)",
+      plan.days || [],
+      (day) => slotKeys.map((key) => plan.arrivals?.[day.date]?.[key] ?? 0),
+      slotLabels,
+    ),
+    makeTable(
+      "Abreisen (Personen)",
+      plan.days || [],
+      (day) => slotKeys.map((key) => plan.departures?.[day.date]?.[key] ?? 0),
+      slotLabels,
+    ),
+  );
+  const mealDefs = plan.meals || [];
+  grid.append(
+    makeTable(
+      "Mahlzeiten-Schätzung (Minimum–Maximum in Personen; Unklar separat)",
+      plan.days || [],
+      (day) => [
+        ...mealDefs.map((meal) => {
+          const cell = plan.mealsByDay?.[day.date]?.[meal.key] || { certain: 0, possible: 0, unknown: 0 };
+          const unknown = cell.unknown ? ` (+${cell.unknown} unklar)` : "";
+          return `${cell.certain}–${cell.certain + cell.possible}${unknown}`;
+        }),
+      ],
+      mealDefs.map((meal) => `${meal.label} (${meal.time})`),
+    ),
+  );
+  container.append(grid);
 }
 
 function renderGuests(invitations) {
@@ -797,6 +894,14 @@ function fillEventForm(event) {
   for (const key of ["name", "claim", "dates", "location", "locationDetail", "publicNote", "description", "privateInfo", "contactEmail"]) {
     if (form.elements[key]) form.elements[key].value = event[key] ?? "";
   }
+  const days = Array.isArray(event.days) ? event.days : [];
+  for (let i = 0; i < 3; i += 1) {
+    if (form.elements[`day${i + 1}`]) form.elements[`day${i + 1}`].value = days[i] || "";
+  }
+  const meals = event.mealTimes || {};
+  if (form.elements.mealBreakfast) form.elements.mealBreakfast.value = meals.breakfast || "09:00";
+  if (form.elements.mealLunch) form.elements.mealLunch.value = meals.lunch || "13:00";
+  if (form.elements.mealDinner) form.elements.mealDinner.value = meals.dinner || "19:00";
   form.elements.registrationOpen.checked = Boolean(event.registrationOpen);
   form.elements.invitationOnly.checked = Boolean(event.invitationOnly);
 }
@@ -810,8 +915,9 @@ async function refresh() {
     const optional = await Promise.allSettled([
       api("/admin/api/answers"),
       api(`/admin/api/newsletter?audience=${encodeURIComponent($("#newsletter-audience")?.value || "all")}`),
+      api("/admin/api/plan"),
     ]);
-    const optionalLabels = ["Antworten", "Newsletter"];
+    const optionalLabels = ["Antworten", "Newsletter", "Anreiseplan"];
     const optionalErrors = [];
     const [answersRes, newsletterRes] = optional.map((result, index) => {
       if (result.status === "fulfilled") return result.value;
@@ -822,6 +928,7 @@ async function refresh() {
     state.invitations = invitations.invitations;
     state.me = { email: overview.email, role: overview.role, isOwner: Boolean(overview.isOwner), authMethod: overview.authMethod };
     state.answers = answersRes?.answers || [];
+    state.plan = optional[2]?.status === "fulfilled" ? optional[2].value?.plan || null : null;
     state.newsletter = newsletterRes || { recipientsCount: 0, log: [], mailProvider: overview.mailProvider };
     $("#admin-identity").textContent = overview.email;
     const rolePill = $("#admin-role-pill");
@@ -834,6 +941,7 @@ async function refresh() {
     $("#admin-app").hidden = false;
     $("#side-nav").hidden = false;
     renderStats(overview.stats, overview.mailProvider);
+    renderPlan(state.plan);
     renderTrendChart(invitations.invitations);
     renderAudit(overview.audit);
     renderGuests(invitations.invitations);
@@ -1031,6 +1139,18 @@ $("#event-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const data = Object.fromEntries(new FormData(form).entries());
+  data.days = [form.elements.day1?.value, form.elements.day2?.value, form.elements.day3?.value].map((v) => v || "");
+  data.mealTimes = {
+    breakfast: form.elements.mealBreakfast?.value || "09:00",
+    lunch: form.elements.mealLunch?.value || "13:00",
+    dinner: form.elements.mealDinner?.value || "19:00",
+  };
+  delete data.day1;
+  delete data.day2;
+  delete data.day3;
+  delete data.mealBreakfast;
+  delete data.mealLunch;
+  delete data.mealDinner;
   data.registrationOpen = form.elements.registrationOpen.checked;
   data.invitationOnly = form.elements.invitationOnly.checked;
   setMessage("#event-message", "");
