@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.mjs",
     "check": "node --check server.mjs && node --check src/worker.mjs && node --check src/app.mjs && node --check src/d1-store.mjs && node --check src/web-security.mjs && node --check src/cf-access-web.mjs && node --check src/html-sanitizer.mjs && node --check src/photo-album.mjs && node --check src/mailer.mjs && node --check src/sqlite-d1.mjs && node --check public/landing.js && node --check public/abmelden/abmelden.js && node --check public/anmeldung/anmeldung.js && node --check public/admin/admin.js && node --check public/admin/todos.js && npm test",
-    "test": "node --test test/security.test.mjs test/api.test.mjs test/admin-features.test.mjs test/mail.test.mjs test/access.test.mjs test/rate-limit.test.mjs test/etappe-b.test.mjs",
+    "test": "node --test test/security.test.mjs test/api.test.mjs test/admin-features.test.mjs test/mail.test.mjs test/access.test.mjs test/rate-limit.test.mjs test/etappe-b.test.mjs test/etappe-c.test.mjs",
     "test:e2e": "node --test test/e2e.mjs"
   },
   "engines": {

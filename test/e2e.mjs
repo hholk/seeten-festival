@@ -459,3 +459,125 @@ test("Browser: Newsletter-Resume nach Reload und Todo-Konfliktanzeige", async (t
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Browser C: Landing cold/warm/ETag, Änderung sichtbar, Mobile und Auth-Cache-Isolation", async (t) => {
+  const chromium = await findPlaywright();
+  if (!chromium) {
+    t.skip("Playwright nicht lokal gefunden.");
+    return;
+  }
+  const { verifier, pair } = createVerifier();
+  const probe = createApp({
+    databasePath: ":memory:",
+    sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
+    codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: ["http://127.0.0.1:4173", "http://localhost:4173"],
+    secureCookies: false,
+  });
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const server = createApp({
+    databasePath: ":memory:",
+    sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
+    codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: [`http://127.0.0.1:${port}`, "http://127.0.0.1:4173", "http://localhost:4173"],
+    secureCookies: false,
+  });
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const executablePath = await findExecutable();
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const errors = collectErrors(page);
+    await page.goto(base);
+    await page.waitForSelector("#hero-title");
+    assert.match(await page.locator("#event-dates").textContent(), /30\. Juli.*1\. August 2027/);
+
+    const first = await page.evaluate(async () => {
+      const r = await fetch("/api/public");
+      return {
+        status: r.status,
+        etag: r.headers.get("etag"),
+        cache: r.headers.get("cache-control"),
+        body: await r.json(),
+      };
+    });
+    assert.equal(first.status, 200);
+    assert.ok(first.etag);
+    assert.match(first.cache, /public/);
+    assert.equal(first.body.event.location, "Remseder Straße 21, 49196 Bad Laer");
+
+    const warm = await page.evaluate(async (etag) => {
+      const r = await fetch("/api/public", { headers: { "if-none-match": etag } });
+      return { status: r.status, etag: r.headers.get("etag") };
+    }, first.etag);
+    assert.equal(warm.status, 304);
+
+    await page.reload();
+    await page.waitForSelector("#hero-title");
+    assert.match(await page.locator("#event-location").textContent(), /Remseder Straße 21/);
+
+    const changed = await request(base, "/admin/api/event", {
+      method: "PUT",
+      headers: { "cf-access-jwt-assertion": adminToken({ pair }) },
+      body: { location: "Remseder Straße 21, 49196 Bad Laer · Cache-Test" },
+    });
+    assert.equal(changed.status, 200);
+    const afterChange = await page.evaluate(async (etag) => {
+      const r = await fetch("/api/public", { headers: { "if-none-match": etag } });
+      return { status: r.status, etag: r.headers.get("etag"), body: await r.json() };
+    }, first.etag);
+    assert.equal(afterChange.status, 200);
+    assert.notEqual(afterChange.etag, first.etag);
+    assert.match(afterChange.body.event.location, /Cache-Test/);
+
+    await page.reload();
+    await page.waitForSelector("#hero-title");
+    assert.match(await page.locator("#event-location").textContent(), /Cache-Test/);
+
+    // Private Auth-Antworten: no-store, kein ETag, nicht im Shared Cache.
+    const privateCheck = await page.evaluate(async () => {
+      const me = await fetch("/api/me");
+      return { status: me.status, cache: me.headers.get("cache-control"), etag: me.headers.get("etag") };
+    });
+    assert.equal(privateCheck.status, 401);
+    assert.match(privateCheck.cache, /no-store/);
+    assert.equal(privateCheck.etag, null);
+
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await adminContext.setExtraHTTPHeaders({ "cf-access-jwt-assertion": adminToken({ pair }) });
+    const adminPage = await adminContext.newPage();
+    await adminPage.goto(`${base}/admin`);
+    await adminPage.waitForSelector("#admin-app:not([hidden])");
+    const adminMe = await adminPage.evaluate(async () => {
+      const r = await fetch("/admin/api/me");
+      return { status: r.status, cache: r.headers.get("cache-control"), etag: r.headers.get("etag") };
+    });
+    assert.equal(adminMe.status, 200);
+    assert.match(adminMe.cache, /no-store/);
+    assert.equal(adminMe.etag, null);
+    await adminContext.close();
+
+    // Mobile: Änderung nach Reload sichtbar, kein Horizontal-Overflow.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.reload();
+    await page.waitForSelector("#hero-title");
+    assert.match(await page.locator("#event-location").textContent(), /Cache-Test/);
+    const dims = await page.evaluate(() => ({
+      viewport: document.documentElement.clientWidth,
+      scroll: document.documentElement.scrollWidth,
+    }));
+    assert.equal(dims.scroll, dims.viewport);
+    assert.deepEqual(errors, []);
+    await page.close();
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

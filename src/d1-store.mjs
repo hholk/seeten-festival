@@ -401,6 +401,17 @@ export async function rateLimitHit(db, bucket, limit, windowMs, nowMs = Date.now
   };
 }
 
+export async function getPublicRevision(db) {
+  const row = await db
+    .prepare(
+      `SELECT
+         (SELECT COALESCE(MAX(updated_at), '') FROM settings WHERE key IN ('event', 'photo_album')) AS settings_rev,
+         (SELECT COALESCE(MAX(updated_at), '') FROM content_blocks) AS content_rev`,
+    )
+    .first();
+  return `${row?.settings_rev || ""}|${row?.content_rev || ""}`;
+}
+
 export async function logAudit(db, actor, action, target = null, nowMs = Date.now()) {
   await db
     .prepare("INSERT INTO audit_log (actor, action, target, created_at) VALUES (?, ?, ?, ?)")
@@ -737,6 +748,57 @@ export async function markNewsletterRecipients(db, campaignId, claimId, updates,
   return (await runStatements(db, statements)) || [];
 }
 
+// Bounded, indexgestützter TTL-Cleanup. Budget gilt pro Tabelle und Aufruf.
+export const MAINTENANCE_BUDGET = { sessions: 25, loginCodes: 25, rateLimits: 25 };
+export const MAINTENANCE_INTERVAL_MS = 60 * 1000;
+
+export async function runMaintenance(db, nowMs = Date.now(), budget = MAINTENANCE_BUDGET) {
+  const now = nowIso(nowMs);
+  const deleted = {};
+  const statements = [];
+  // Jede Löschung ist per Index + LIMIT-Subquery begrenzt (kein globaler Scan).
+  statements.push({
+    name: "sessions",
+    statement: db
+      .prepare(
+        `DELETE FROM sessions WHERE token_hash IN (
+           SELECT token_hash FROM sessions WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?
+         )`,
+      )
+      .bind(now, budget.sessions),
+  });
+  statements.push({
+    name: "loginCodes",
+    statement: db
+      .prepare(
+        `DELETE FROM login_codes WHERE id IN (
+           SELECT id FROM login_codes WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?
+         )`,
+      )
+      .bind(now, budget.loginCodes),
+  });
+  statements.push({
+    name: "rateLimits",
+    statement: db
+      .prepare(
+        `DELETE FROM rate_limits WHERE bucket IN (
+           SELECT bucket FROM rate_limits WHERE reset_at <= ? ORDER BY reset_at ASC LIMIT ?
+         )`,
+      )
+      .bind(now, budget.rateLimits),
+  });
+  for (const entry of statements) {
+    try {
+      const result = await entry.statement.run();
+      deleted[entry.name] = Number(result?.meta?.changes || 0);
+    } catch {
+      // Cleanup darf Auth/Requests nie beeinträchtigen.
+      deleted[entry.name] = 0;
+    }
+  }
+  return deleted;
+}
+
 export async function createNewsletterRequest(db, idempotencyKey, campaignId, kind, actor, requestHash, nowMs = Date.now()) {
   const now = nowIso(nowMs);
   const inserted = await db
@@ -1036,17 +1098,22 @@ function todoRowToJson(row, checklist = []) {
 async function checklistByTodo(db, todoIds) {
   const map = new Map();
   if (!todoIds.length) return map;
-  const placeholders = todoIds.map(() => "?").join(",");
-  const { results } = await db
-    .prepare(
-      `SELECT id, todo_id, text, done, position FROM todo_checklist_items
-       WHERE todo_id IN (${placeholders}) ORDER BY position ASC, created_at ASC, id ASC`,
-    )
-    .bind(...todoIds)
-    .all();
-  for (const row of results || []) {
-    if (!map.has(row.todo_id)) map.set(row.todo_id, []);
-    map.get(row.todo_id).push(row);
+  // D1 erlaubt max. 100 gebundene Parameter pro Query: in Blöcken von 80 lesen
+  // (weiterhin konstant 2 Queries für typische Boards, kein N+1).
+  for (let offset = 0; offset < todoIds.length; offset += 80) {
+    const chunk = todoIds.slice(offset, offset + 80);
+    const placeholders = chunk.map(() => "?").join(",");
+    const { results } = await db
+      .prepare(
+        `SELECT id, todo_id, text, done, position FROM todo_checklist_items
+         WHERE todo_id IN (${placeholders}) ORDER BY position ASC, created_at ASC, id ASC`,
+      )
+      .bind(...chunk)
+      .all();
+    for (const row of results || []) {
+      if (!map.has(row.todo_id)) map.set(row.todo_id, []);
+      map.get(row.todo_id).push(row);
+    }
   }
   return map;
 }

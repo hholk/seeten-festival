@@ -23,6 +23,7 @@ import {
   findTodoById,
   getSetting,
   getEvent,
+  getPublicRevision,
   getContentBlocks,
   getRegistrationByInvitation,
   getStats,
@@ -42,6 +43,7 @@ import {
   markNewsletterRecipients,
   createNewsletterRequest,
   completeNewsletterRequest,
+  runMaintenance,
   setNewsletter,
   listTodoLists,
   listTodos,
@@ -196,6 +198,19 @@ export function securityHeaders(extra = {}) {
   };
 }
 
+function etagMatches(request, etag) {
+  const header = request.headers.get("if-none-match");
+  if (!header) return false;
+  return header.split(",").some((raw) => {
+    const value = raw.trim();
+    return value === "*" || value === etag || value === `W/${etag}`;
+  });
+}
+
+const PUBLIC_CACHE_HEADERS = { "Cache-Control": "public, max-age=0, must-revalidate" };
+
+let lastMaintenanceMs = 0;
+
 function jsonResponse(status, payload, extraHeaders = {}) {
   return new Response(JSON.stringify(payload), {
     status,
@@ -310,6 +325,16 @@ export async function handleApiRequest(request, env, options = {}) {
   const url = new URL(request.url);
   const pathname = url.pathname;
   const method = request.method.toUpperCase();
+  // Opportunistischer, streng begrenzter TTL-Cleanup (max. 1×/60s pro Isolate,
+  // Budget pro Tabelle) nur auf Auth-Endpunkten; Fehler beeinflussen Auth nie.
+  if (
+    method === "POST" &&
+    (pathname === "/api/auth/login" || pathname === "/api/auth/request-code") &&
+    nowMs - lastMaintenanceMs >= 60 * 1000
+  ) {
+    lastMaintenanceMs = nowMs;
+    await runMaintenance(db, nowMs).catch(() => {});
+  }
   const configuredOrigins = parseConfiguredOrigins(env.APP_ORIGIN);
   const appOrigin = configuredOrigins[0] || url.origin;
   const allowedOrigins = parseAllowedOrigins(env, request.url);
@@ -373,19 +398,57 @@ export async function handleApiRequest(request, env, options = {}) {
 
   if (method === "GET" && pathname === "/api/event") {
     const event = await getEvent(db);
-    return jsonResponse(200, { event: publicEvent(event), mailReady: getMailProvider(env) !== "none" });
+    const mailReady = getMailProvider(env) !== "none";
+    const etag = `"${await hmacHex(`${await getPublicRevision(db)}|${mailReady ? 1 : 0}`, sessionSecret)}"`;
+    if (etagMatches(request, etag)) {
+      return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: etag }) });
+    }
+    return jsonResponse(200, { event: publicEvent(event), mailReady }, { ...PUBLIC_CACHE_HEADERS, ETag: etag });
   }
 
   if (method === "GET" && pathname === "/api/content") {
+    const etag = `"${await hmacHex(`content|${await getPublicRevision(db)}`, sessionSecret)}"`;
+    if (etagMatches(request, etag)) {
+      return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: etag }) });
+    }
     const [rows, albumSetting, event] = await Promise.all([
       getContentBlocks(db),
       getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
       getEvent(db),
     ]);
-    return jsonResponse(200, {
-      content: publicContent(rows, event),
-      photoAlbum: publicPhotoAlbum(albumSetting),
-    });
+    return jsonResponse(
+      200,
+      {
+        content: publicContent(rows, event),
+        photoAlbum: publicPhotoAlbum(albumSetting),
+      },
+      { ...PUBLIC_CACHE_HEADERS, ETag: etag },
+    );
+  }
+
+  // Gebündelte öffentliche Landing-Daten: eine Anfrage statt /api/event + /api/content,
+  // ETag/304 vermeidet erneute Übertragung unveränderter Daten. Keine privaten Felder.
+  if (method === "GET" && pathname === "/api/public") {
+    const mailReady = getMailProvider(env) !== "none";
+    const etag = `"${await hmacHex(`public|${await getPublicRevision(db)}|${mailReady ? 1 : 0}`, sessionSecret)}"`;
+    if (etagMatches(request, etag)) {
+      return new Response(null, { status: 304, headers: securityHeaders({ ...PUBLIC_CACHE_HEADERS, ETag: etag }) });
+    }
+    const [rows, albumSetting, event] = await Promise.all([
+      getContentBlocks(db),
+      getSetting(db, PHOTO_ALBUM_SETTING_KEY, null),
+      getEvent(db),
+    ]);
+    return jsonResponse(
+      200,
+      {
+        event: publicEvent(event),
+        mailReady,
+        content: publicContent(rows, event),
+        photoAlbum: publicPhotoAlbum(albumSetting),
+      },
+      { ...PUBLIC_CACHE_HEADERS, ETag: etag },
+    );
   }
 
   const unsubscribeToken = (id) => hashSessionToken(`newsletter:${id}`, sessionSecret);
