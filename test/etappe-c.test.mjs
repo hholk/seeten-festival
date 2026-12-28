@@ -430,3 +430,49 @@ test("C1-Fix: parallele Änderung während Response führt zu konsistentem Retry
     await h.close();
   }
 });
+
+test("D-Guard: fehlende/ungültige public_revision liefert 503 no-store ohne ETag", async () => {
+  const h = await makeHarness();
+  try {
+    const ok = await request(h.base, "/api/public", { origin: null });
+    assert.equal(ok.status, 200);
+    const db = h.server.appDb;
+
+    // Fehlende Row
+    db.sqlite.prepare("DELETE FROM public_revision").run();
+    const missing = await request(h.base, "/api/public", { origin: null, headers: { "if-none-match": ok.headers.get("etag") } });
+    assert.equal(missing.status, 503);
+    assert.match(missing.headers.get("cache-control"), /no-store/);
+    assert.equal(missing.headers.get("etag"), null);
+
+    // Unplausible Revision (negativ / Text)
+    db.sqlite.prepare("INSERT INTO public_revision (id, revision) VALUES (1, -5)").run();
+    const negative = await request(h.base, "/api/public", { origin: null });
+    assert.equal(negative.status, 503);
+    assert.equal(negative.headers.get("etag"), null);
+    db.sqlite.prepare("UPDATE public_revision SET revision = 'kaputt' WHERE id = 1").run();
+    const garbage = await request(h.base, "/api/event", { origin: null });
+    assert.equal(garbage.status, 503);
+    assert.match(garbage.headers.get("cache-control"), /no-store/);
+    assert.equal(garbage.headers.get("etag"), null);
+
+    // Wiederherstellen und content_key-Umbenennung muss Revision erhöhen.
+    db.sqlite.prepare("UPDATE public_revision SET revision = 5 WHERE id = 1").run();
+    const before = await request(h.base, "/api/public", { origin: null });
+    assert.equal(before.status, 200);
+    db.sqlite
+      .prepare("INSERT INTO content_blocks (content_key, value_html, updated_by, updated_at) VALUES ('landing_camp', '<p>A</p>', 'x', '2026-01-01')")
+      .run();
+    const afterInsert = await request(h.base, "/api/public", { origin: null });
+    db.sqlite.prepare("UPDATE content_blocks SET content_key = 'landing_hero' WHERE content_key = 'landing_camp'").run();
+    const afterRename = await request(h.base, "/api/public", {
+      origin: null,
+      headers: { "if-none-match": afterInsert.headers.get("etag") },
+    });
+    assert.equal(afterRename.status, 200);
+    assert.notEqual(afterRename.headers.get("etag"), afterInsert.headers.get("etag"));
+    assert.ok({ before, afterInsert, afterRename });
+  } finally {
+    await h.close();
+  }
+});

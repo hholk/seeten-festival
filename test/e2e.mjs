@@ -581,3 +581,202 @@ test("Browser C: Landing cold/warm/ETag, Änderung sichtbar, Mobile und Auth-Cac
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("Browser D: Offline-Fehler, Keyboard-Todo-Move, Dialog-Fokus, Mobile/A11y", async (t) => {
+  const chromium = await findPlaywright();
+  if (!chromium) {
+    t.skip("Playwright nicht lokal gefunden.");
+    return;
+  }
+  const { verifier, pair } = createVerifier();
+  const sentEmails = [];
+  const probe = createApp({
+    databasePath: ":memory:",
+    sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
+    codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: ["http://127.0.0.1:4173", "http://localhost:4173"],
+    secureCookies: false,
+  });
+  await new Promise((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const server = createApp({
+    databasePath: ":memory:",
+    sessionSecret: "e2e-session-secret-0123456789abcdef0123456789",
+    codePepper: "e2e-code-pepper-0123456789abcdef0123456789",
+    adminEmail: "owner@example.test",
+    cfVerifier: verifier,
+    allowedOrigins: [`http://127.0.0.1:${port}`, "http://127.0.0.1:4173", "http://localhost:4173"],
+    secureCookies: false,
+    sendMail: async (mail) => {
+      sentEmails.push(mail);
+    },
+  });
+  await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const owner = { "cf-access-jwt-assertion": adminToken({ pair }) };
+  const executablePath = await findExecutable();
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) });
+  try {
+    // --- Gast: Offline bei Code-Anfrage und RSVP, keine Datenverluste ---
+    const guestContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const guest = await guestContext.newPage();
+    await guest.goto(`${base}/anmeldung`);
+    await guest.waitForSelector("#login-view:not([hidden])");
+    await guest.route("**/api/auth/request-code", (route) => route.abort());
+    await guest.locator('#request-code-form input[name="email"]').fill("offline@example.com");
+    await guest.locator("#request-code-submit").click();
+    await guest.waitForFunction(() => document.querySelector("#request-code-message")?.textContent.includes("Netzwerkfehler"));
+    assert.equal(await guest.locator("#request-code-submit").isEnabled(), true);
+    await guest.unroute("**/api/auth/request-code");
+    await guest.locator("#request-code-submit").click();
+    await guest.waitForFunction(() => document.querySelector("#request-code-message")?.textContent.includes("6-stelligen Anmeldecode"));
+    await guest.waitForSelector("#login-form:not([hidden])");
+    assert.equal(sentEmails.length, 1);
+    await guest.locator('#login-form input[name="code"]').fill(sentEmails[0].code);
+    await guest.locator("#login-submit").click();
+    await guest.waitForSelector("#member-view:not([hidden])");
+
+    await guest.route("**/api/me/registration", (route) => route.abort());
+    await guest.locator('#registration-form input[name="displayName"]').fill("Offline Gast");
+    await guest.locator('#registration-form select[name="adults"]').selectOption("2");
+    await guest.locator('#registration-form select[name="children"]').selectOption("1");
+    await guest.locator('#registration-form select[name="attendance"]').selectOption("zugesagt");
+    await guest.locator('#registration-form select[name="camping"]').selectOption("halle");
+    await guest.locator('#registration-form select[name="foodPreference"]').selectOption("vegetarisch");
+    await guest.locator('#registration-form input[name="privacyAccepted"]').check();
+    await guest.locator("#registration-submit").click();
+    await guest.waitForFunction(() => document.querySelector("#registration-message")?.textContent.includes("Netzwerkfehler"));
+    assert.equal(await guest.locator('#registration-form input[name="displayName"]').inputValue(), "Offline Gast");
+    assert.equal(await guest.locator('#registration-form select[name="adults"]').inputValue(), "2");
+    assert.equal(await guest.locator("#registration-submit").isEnabled(), true);
+    assert.equal(await guest.locator("#member-view").isVisible(), true);
+    await guest.unroute("**/api/me/registration");
+    await guest.locator("#registration-submit").click();
+    await guest.waitForSelector("#summary-panel:not([hidden])");
+    assert.match(await guest.locator("#summary-list").innerText(), /2 Erwachsene, 1 Kind/);
+    await guestContext.close();
+
+    // --- Admin: Tastatur-Move, Fokusfalle/-restore, Offline-Edit, Mobile/A11y ---
+    const todoA = await request(base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "Tastatur A", status: "open" } });
+    const todoB = await request(base, "/admin/api/todos", { method: "POST", headers: owner, body: { title: "Tastatur B", status: "open" } });
+    assert.equal(todoA.status, 201);
+    assert.equal(todoB.status, 201);
+
+    const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    await adminContext.setExtraHTTPHeaders({ "cf-access-jwt-assertion": adminToken({ pair }) });
+    const panel = await adminContext.newPage();
+    await panel.goto(`${base}/admin`);
+    await panel.waitForSelector("#admin-app:not([hidden])");
+    assert.equal(await panel.locator("#admin-loading").getAttribute("aria-live"), "polite");
+
+    // Sichtbarer Keyboard-Fokus auf Navigations-Tab.
+    await panel.keyboard.press("Tab");
+    for (let i = 0; i < 25; i += 1) {
+      const isTab = await panel.evaluate(() => document.activeElement?.classList.contains("tab"));
+      if (isTab) break;
+      await panel.keyboard.press("Tab");
+    }
+    const focusStyle = await panel.evaluate(() => {
+      const el = document.activeElement;
+      const style = getComputedStyle(el);
+      return { isTab: el?.classList.contains("tab"), outline: style.outlineStyle, width: style.outlineWidth };
+    });
+    assert.equal(focusStyle.isTab, true);
+    assert.ok(focusStyle.outline !== "none" && Number.parseFloat(focusStyle.width) >= 2);
+
+    await panel.locator('[data-tab="todos"]').click();
+    await panel.waitForSelector(".todo-list");
+    const cardA = panel.locator('.todo-card:has-text("Tastatur A")');
+    await cardA.focus();
+    await panel.keyboard.press("ArrowRight");
+    await panel.waitForFunction(() =>
+      document.querySelector('.todo-list[data-list-id="doing"] .todo-card')?.textContent.includes("Tastatur A"),
+    );
+    assert.match(await panel.locator("#todo-message").textContent(), /verschoben nach „In Arbeit“/);
+    assert.equal(
+      await panel.evaluate(() => document.activeElement?.classList.contains("todo-card") && document.activeElement.textContent.includes("Tastatur A")),
+      true,
+    );
+    await panel.keyboard.press("ArrowLeft");
+    await panel.waitForFunction(() =>
+      [...document.querySelectorAll('.todo-list[data-list-id="open"] .todo-card')].some((c) => c.textContent.includes("Tastatur A")),
+    );
+    await panel.waitForFunction(
+      () => document.activeElement?.classList.contains("todo-card") && document.activeElement.textContent.includes("Tastatur A"),
+    );
+    // Reihenfolge innerhalb der Liste per Pfeil ändern.
+    await panel.keyboard.press("ArrowDown");
+    await panel.waitForFunction(() => {
+      const cards = [...document.querySelectorAll('.todo-list[data-list-id="open"] .todo-card')];
+      return cards.length === 2 && cards[1].textContent.includes("Tastatur A");
+    });
+
+    // Dialog: Fokus bleibt gefangen, initial im Titel, Escape stellt Fokus auf Karte wieder her.
+    await panel.keyboard.press("Enter");
+    await panel.waitForSelector("#todo-dialog[open]");
+    assert.equal(await panel.evaluate(() => document.activeElement?.getAttribute("name")), "title");
+    for (let i = 0; i < 12; i += 1) {
+      await panel.keyboard.press("Tab");
+      const inside = await panel.evaluate(() => Boolean(document.activeElement?.closest("#todo-dialog")));
+      assert.equal(inside, true, "Fokus muss im Dialog bleiben");
+    }
+    await panel.keyboard.press("Escape");
+    await panel.waitForFunction(() => !document.querySelector("#todo-dialog").open);
+    await panel.waitForFunction(() => document.activeElement?.textContent.includes("Tastatur A"));
+
+    // Admin-Edit-Dialog: Netzwerkfehler hält Dialog und Eingabe.
+    await panel.locator('[data-tab="guests"]').click();
+    await panel.waitForSelector("#guests-body tr");
+    await panel.locator("#guests-body button[data-edit-registration]").first().click();
+    await panel.waitForSelector("#edit-dialog[open]");
+    await panel.locator('#edit-form input[name="displayName"]').fill("Bleibt erhalten");
+    await panel.route("**/admin/api/registrations/*", (route) => route.abort());
+    await panel.locator('#edit-form button[type="submit"]').click();
+    await panel.waitForFunction(() => document.querySelector("#edit-message")?.textContent.includes("Netzwerkfehler"));
+    assert.equal(await panel.locator('#edit-form input[name="displayName"]').inputValue(), "Bleibt erhalten");
+    assert.equal(await panel.locator("#edit-dialog").getAttribute("open"), "");
+    await panel.unroute("**/admin/api/registrations/*");
+    await panel.locator("#edit-close").click();
+
+    // Mobile 390px: kein Overflow, keine unbeschrifteten Controls, Karten-Move per Tastatur.
+    await panel.setViewportSize({ width: 390, height: 844 });
+    await panel.reload();
+    await panel.waitForSelector("#admin-app:not([hidden])");
+    await panel.locator('[data-tab="todos"]').click();
+    await panel.waitForSelector(".todo-card");
+    const mobile = await panel.evaluate(() => {
+      const dims = { vw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth };
+      const unlabeled = [...document.querySelectorAll("button,a,input,select,textarea")].filter((el) => {
+        const style = getComputedStyle(el);
+        if (style.display === "none" || style.visibility === "hidden" || el.closest("[hidden]")) return false;
+        if (el.tagName === "A") return !(el.textContent.trim() || el.getAttribute("aria-label"));
+        if (["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) {
+          if (el.type === "hidden") return false;
+          const labelFor = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`) : null;
+          return !(el.getAttribute("aria-label") || el.closest("label") || labelFor || el.getAttribute("aria-labelledby"));
+        }
+        return !(el.textContent.trim() || el.getAttribute("aria-label"));
+      }).length;
+      const smallTargets = [...document.querySelectorAll(".panel-link,.todo-icon-btn")].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 && r.height < 30;
+      }).length;
+      return { dims, unlabeled, smallTargets };
+    });
+    assert.equal(mobile.dims.sw, mobile.dims.vw);
+    assert.equal(mobile.unlabeled, 0);
+    assert.equal(mobile.smallTargets, 0);
+    const mobileCard = panel.locator('.todo-card:has-text("Tastatur B")').first();
+    await mobileCard.focus();
+    await panel.keyboard.press("ArrowDown");
+    await panel.waitForFunction(() => document.querySelector("#todo-message")?.textContent.includes("verschoben") || document.querySelector("#todo-message")?.textContent.includes("ganz unten"));
+    await panel.screenshot({ path: join(tmpdir(), "seeten-ux-mobile-390.png"), fullPage: true });
+    await adminContext.close();
+  } finally {
+    await browser.close();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

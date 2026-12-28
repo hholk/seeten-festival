@@ -25,6 +25,8 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     suppressNextClick: false,
     openQuickAdds: new Set(),
     focusQuickAddListId: null,
+    focusTodoId: null,
+    keyboardMoveBusy: false,
   };
 
   const board = document.querySelector("#todo-board");
@@ -136,7 +138,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     card.dataset.todoStatus = todo.status;
     card.tabIndex = 0;
     card.setAttribute("role", "button");
-    card.setAttribute("aria-label", `${todo.title} – Details öffnen`);
+    card.setAttribute("aria-label", `${todo.title} – Details öffnen. Pfeiltasten verschieben die Karte.`);
 
     card.append(el("span", "todo-card-title", todo.title));
 
@@ -186,6 +188,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     form.hidden = !isOpen;
     openButton.hidden = isOpen;
     form.noValidate = true;
+    let quickAddPending = false;
     const row = el("div", "todo-quick-add-row");
     const input = document.createElement("input");
     input.type = "text";
@@ -201,11 +204,13 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     form.append(row, el("span", "todo-quick-add-hint", "Enter speichert · Esc schließt"));
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (quickAddPending) return;
       const title = input.value.trim();
       if (!title) {
         input.focus();
         return;
       }
+      quickAddPending = true;
       submit.disabled = true;
       try {
         const result = await api("/admin/api/todos", {
@@ -224,6 +229,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
         notify(errorMessage(error, "Karte konnte nicht angelegt werden."), "error");
         input.focus();
       } finally {
+        quickAddPending = false;
         submit.disabled = false;
       }
     });
@@ -309,13 +315,16 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       const button = el("button", "btn btn-outline btn-small todo-add-list-btn", "+ Liste hinzufügen");
       button.type = "submit";
       addColumn.append(input, button);
+      let addListPending = false;
       addColumn.addEventListener("submit", async (event) => {
         event.preventDefault();
+        if (addListPending) return;
         const title = input.value.trim();
         if (!title) {
           input.focus();
           return;
         }
+        addListPending = true;
         button.disabled = true;
         try {
           const result = await api("/admin/api/todo-lists", { method: "POST", body: JSON.stringify({ title }) });
@@ -330,6 +339,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
         } catch (error) {
           notify(errorMessage(error, "Liste konnte nicht angelegt werden."), "error");
         } finally {
+          addListPending = false;
           button.disabled = false;
         }
       });
@@ -343,6 +353,11 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       board.querySelector(
         `.todo-quick-add-form:not([hidden]) input[data-list-id="${CSS.escape(listId)}"]`,
       )?.focus();
+    }
+    if (state.focusTodoId) {
+      const todoId = state.focusTodoId;
+      state.focusTodoId = null;
+      board.querySelector(`.todo-card[data-todo-id="${CSS.escape(todoId)}"]`)?.focus();
     }
   }
 
@@ -500,7 +515,58 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       body: JSON.stringify({ expectedRevision: todo.revision, status: listId, position }),
     });
     if (result?.todo) replaceTodo(result.todo);
-    renderBoard();
+    // Geschwisterkarten wurden serverseitig neu positioniert/revidiert: frisch laden.
+    await refresh({ silent: true });
+  }
+
+  // Barrierefreie Alternative zu Drag/Drop: fokussierte Karte mit Pfeiltasten
+  // zwischen Listen (links/rechts) und innerhalb einer Liste (hoch/runter) bewegen.
+  async function moveTodoByKeyboard(todo, key) {
+    if (state.keyboardMoveBusy) return;
+    const sameList = state.todos
+      .filter((item) => item.status === todo.status)
+      .sort((a, b) => Number(a.position || 0) - Number(b.position || 0));
+    let targetListId = todo.status;
+    let targetPosition = Number(todo.position || 0);
+    if (key === "ArrowLeft" || key === "ArrowRight") {
+      const index = state.lists.findIndex((list) => list.id === todo.status);
+      const nextIndex = index + (key === "ArrowRight" ? 1 : -1);
+      if (index < 0 || nextIndex < 0 || nextIndex >= state.lists.length) {
+        notify(key === "ArrowRight" ? "Keine Liste rechts vorhanden." : "Keine Liste links vorhanden.", "error");
+        return;
+      }
+      targetListId = state.lists[nextIndex].id;
+      const targetCount = state.todos.filter((item) => item.status === targetListId).length;
+      targetPosition = Math.min(targetPosition, targetCount);
+    } else {
+      const index = sameList.findIndex((item) => item.id === todo.id);
+      const nextIndex = index + (key === "ArrowDown" ? 1 : -1);
+      if (index < 0 || nextIndex < 0 || nextIndex >= sameList.length) {
+        notify(key === "ArrowDown" ? "Karte ist bereits ganz unten." : "Karte ist bereits ganz oben.", "error");
+        return;
+      }
+      targetPosition = nextIndex;
+    }
+    state.keyboardMoveBusy = true;
+    state.focusTodoId = todo.id;
+    try {
+      const result = await api(`/admin/api/todos/${todo.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: targetListId, position: targetPosition, expectedRevision: todo.revision }),
+      });
+      if (result?.todo) replaceTodo(result.todo);
+      // Frische Geschwister-Positionen/Revisionen laden und Fokus auf der Karte halten.
+      await refresh({ silent: true });
+      const listTitle = state.lists.find((list) => list.id === targetListId)?.title || targetListId;
+      notify(`„${todo.title}“ verschoben nach „${listTitle}“ (Position ${targetPosition + 1}).`);
+    } catch (error) {
+      notify(errorMessage(error, "Verschieben fehlgeschlagen."), "error");
+      await refresh({ silent: true }).catch(() => {});
+      state.focusTodoId = todo.id;
+      renderBoard();
+    } finally {
+      state.keyboardMoveBusy = false;
+    }
   }
 
   function startPointerDrag(event, todo, card) {
@@ -604,6 +670,17 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
       event.preventDefault();
       const todo = findTodo(card.dataset.todoId);
       if (todo) openDialog(todo);
+      return;
+    }
+    if (
+      ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key) &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault();
+      const todo = findTodo(card.dataset.todoId);
+      if (todo) moveTodoByKeyboard(todo, event.key);
     }
   });
 
@@ -860,6 +937,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
     renderDialogChecklist();
     setMessage("#todo-dialog-message", "");
     if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+    dialogInput("title")?.focus();
   }
 
   function renderDialogChecklist() {
@@ -1004,6 +1082,7 @@ function createTodoBoard({ api, el, setMessage, getActorSuggestions, onChange })
   document.querySelector("#todo-dialog-close")?.addEventListener("click", () => dialog?.close());
   dialog?.addEventListener("close", () => {
     if (state.editingId) {
+      state.focusTodoId = state.editingId;
       state.editingId = null;
       renderBoard();
     }

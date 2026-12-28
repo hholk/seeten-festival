@@ -403,7 +403,8 @@ export async function rateLimitHit(db, bucket, limit, windowMs, nowMs = Date.now
 
 export async function getPublicRevision(db) {
   const row = await db.prepare("SELECT revision FROM public_revision WHERE id = 1").first();
-  return String(row?.revision ?? 0);
+  if (!row || !Number.isSafeInteger(row.revision) || row.revision < 0) return null;
+  return String(row.revision);
 }
 
 export async function logAudit(db, actor, action, target = null, nowMs = Date.now()) {

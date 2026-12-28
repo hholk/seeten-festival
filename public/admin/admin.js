@@ -29,15 +29,22 @@ function fmtDate(value) {
 }
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
-    credentials: "same-origin",
-    headers: {
-      accept: "application/json",
-      ...(options.body ? { "content-type": "application/json" } : {}),
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
+  let response;
+  try {
+    response = await fetch(path, {
+      credentials: "same-origin",
+      headers: {
+        accept: "application/json",
+        ...(options.body ? { "content-type": "application/json" } : {}),
+        ...(options.headers || {}),
+      },
+      ...options,
+    });
+  } catch {
+    const error = new Error("Netzwerkfehler: Verbindung zum Server fehlgeschlagen. Bitte Verbindung prüfen und erneut versuchen.");
+    error.status = 0;
+    throw error;
+  }
   let payload = {};
   try {
     payload = await response.json();
@@ -1020,13 +1027,19 @@ $("#guests-body").addEventListener("click", (event) => {
   $("#edit-email").textContent = item.email;
   setMessage("#edit-message", "");
   $("#edit-dialog").showModal();
+  form.elements.displayName?.focus();
 });
 
 $("#edit-close").addEventListener("click", () => $("#edit-dialog").close());
 
+let editSaving = false;
 $("#edit-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (editSaving) return;
   const form = event.currentTarget;
+  editSaving = true;
+  const button = form.querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
   try {
     await api(`/admin/api/registrations/${form.dataset.id}`, {
       method: "PUT",
@@ -1036,6 +1049,9 @@ $("#edit-form").addEventListener("submit", async (event) => {
     await refresh();
   } catch (error) {
     setMessage("#edit-message", error.message, "error");
+  } finally {
+    editSaving = false;
+    if (button) button.disabled = false;
   }
 });
 
@@ -1307,6 +1323,13 @@ $("#newsletter-form")?.addEventListener("submit", async (event) => {
   } catch (error) {
     setMessage("#newsletter-message", error.message, "error");
     await loadNewsletter().catch(() => {});
+    if (error?.status === 0 || error?.status === undefined) {
+      setMessage(
+        "#newsletter-message",
+        "Versand unterbrochen (Netzwerk). Bitte unter „Unterbrochene Kampagnen“ mit „Fortsetzen“ fortsetzen – nicht neu senden, um Doppelzustellungen zu vermeiden.",
+        "error",
+      );
+    }
   } finally {
     newsletterSending = false;
     button.disabled = false;
