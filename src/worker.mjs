@@ -1,9 +1,14 @@
 import { handleApiRequest, securityHeaders } from "./app.mjs";
+import { handleMcpRoute, isMcpPath } from "./mcp.mjs";
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const pathname = url.pathname;
+
+    if (isMcpPath(pathname)) {
+      return handleMcpRoute(request, env, ctx);
+    }
 
     if (pathname.startsWith("/api/") || pathname === "/admin/api" || pathname.startsWith("/admin/api/")) {
       try {

@@ -69,6 +69,7 @@ import {
   rotateInvitationCode,
   saveContentBlocks,
   saveEvent,
+  saveEventCas,
   saveRegistration,
   setSetting,
   touchInvitationLogin,
@@ -80,6 +81,7 @@ import {
   TODO_PRIORITIES,
 } from "./d1-store.mjs";
 import { aggregateArrivalPlan, normalizeDays, normalizeMealTimes, normalizePlanInput } from "../public/anmeldung/arrival-plan.js";
+import { getMcpAdminStatus, revokeMcpAdminGrant } from "./mcp.mjs";
 import {
   buildNewsletterBodyHtml,
   buildNewsletterEmail,
@@ -690,6 +692,20 @@ export async function handleApiRequest(request, env, options = {}) {
         authMethod: auth.authMethod,
         mailProvider: getMailProvider(env),
       });
+    }
+
+    if (method === "GET" && pathname === "/admin/api/mcp/status") {
+      const mcp = await getMcpAdminStatus({ env, requestUrl: request.url, actor });
+      return jsonResponse(200, { mcp });
+    }
+
+    if (method === "POST" && pathname === "/admin/api/mcp/revoke") {
+      const parsed = await readJson(request);
+      if (!parsed.ok) return jsonResponse(parsed.status, { error: parsed.error });
+      const result = await revokeMcpAdminGrant({ env, requestUrl: request.url, actor, grantId: parsed.body.grantId });
+      if (!result.ok) return jsonResponse(result.status, { error: result.error });
+      await logAudit(db, actor, "mcp_grant_revoked", String(parsed.body.grantId || "").slice(0, 200), nowMs);
+      return jsonResponse(200, { ok: true });
     }
 
     if (method === "GET" && pathname === "/admin/api/overview") {
@@ -1434,9 +1450,12 @@ export async function handleApiRequest(request, env, options = {}) {
       if (parsed.body.mealTimes !== undefined && !normalizeMealTimes(parsed.body.mealTimes)) {
         return jsonResponse(400, { error: "Mahlzeiten müssen als Uhrzeit HH:MM angegeben werden." });
       }
-      const event = await saveEvent(db, parsed.body, nowMs);
+      const saved = await saveEventCas(db, parsed.body, nowMs);
+      if (!saved.ok) {
+        return jsonResponse(409, { error: saved.error, conflict: true, event: saved.current });
+      }
       await logAudit(db, actor, "event_updated", "event", nowMs);
-      return jsonResponse(200, { ok: true, event });
+      return jsonResponse(200, { ok: true, event: saved.event });
     }
 
     if (method === "GET" && pathname === "/admin/api/admins") {

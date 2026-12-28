@@ -54,6 +54,7 @@ const paneMeta = {
   event: { title: "Festivaldaten", subtitle: "Termin, Ort, Hinweise und Anmeldeeinstellungen." },
   content: { title: "Inhalte & Fotos", subtitle: "Texte der Start- und Gästeseite sowie Fotoalbum-Link pflegen." },
   team: { title: "Team", subtitle: "Wer Zugriff auf den Adminbereich hat." },
+  mcp: { title: "KI / MCP", subtitle: "Privater KI-Zugang per MCP mit OAuth 2.1 – Einrichtung für ChatGPT und Claude, Berechtigungen und Widerruf." },
 };
 
 function showPane(name) {
@@ -380,6 +381,166 @@ function statusBadge(attendance) {
   if (attendance === "zugesagt") return el("span", "badge badge-yes", "zugesagt");
   if (attendance === "abgesagt") return el("span", "badge badge-no", "abgesagt");
   return el("span", "badge badge-warn", "noch offen");
+}
+
+function mcpCopyButton(label, text, { disabled = false } = {}) {
+  const wrap = el("span", "mcp-copy");
+  const button = el("button", "btn btn-outline btn-small", label);
+  button.type = "button";
+  button.disabled = disabled;
+  const status = el("span", "sr-only mcp-copy-status");
+  status.setAttribute("aria-live", "polite");
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      status.textContent = "Kopiert.";
+      button.textContent = "Kopiert ✓";
+      window.setTimeout(() => {
+        button.textContent = label;
+      }, 1600);
+    } catch {
+      status.textContent = "Kopieren nicht möglich – bitte Text markieren.";
+      button.textContent = "Kopieren fehlgeschlagen";
+    }
+  });
+  wrap.append(button, status);
+  return wrap;
+}
+
+function renderMcp(mcp) {
+  const container = $("#mcp-content");
+  const pill = $("#mcp-status-pill");
+  if (!container) return;
+  container.replaceChildren();
+  if (!mcp) {
+    if (pill) pill.textContent = "";
+    container.append(el("p", "hint", "MCP-Status konnte nicht geladen werden."));
+    return;
+  }
+  if (pill) pill.textContent = mcp.available ? "Verfügbar" : "Noch nicht aktiviert";
+  const status = el("div", `mcp-status ${mcp.available ? "is-ready" : "is-staged"}`);
+  status.append(el("strong", "", mcp.available ? "MCP-Server verfügbar" : "MCP-Server noch nicht aktiviert"));
+  status.append(
+    el(
+      "p",
+      "hint",
+      mcp.available
+        ? `Name: ${mcp.name} · Transport: ${mcp.transport} · Auth: ${mcp.auth}. Zugriff nur für aktive Admins; Rollen und Rechte werden bei jedem Aufruf neu geprüft.`
+        : "Der Endpunkt ist vorbereitet, aber in dieser Umgebung noch nicht freigeschaltet (OAUTH_KV-Binding fehlt). Die Anleitung gilt nach der Aktivierung; aktuell funktioniert die Verbindung live noch nicht.",
+    ),
+  );
+  container.append(status);
+
+  const endpointRow = el("div", "mcp-endpoint-row");
+  const endpointCode = el("code", "mcp-endpoint", mcp.endpoint);
+  endpointRow.append(endpointCode, mcpCopyButton("Endpunkt kopieren", mcp.endpoint, { disabled: !mcp.available }));
+  container.append(endpointRow);
+
+  const scopeBox = el("div", "mcp-scopes");
+  scopeBox.append(el("h3", "", "Berechtigungen (pro Verbindung einzeln freigebbar)"));
+  const scopeList = el("ul", "mcp-scope-list");
+  for (const scope of mcp.scopes || []) {
+    const li = el("li");
+    li.append(el("strong", "", scope.label), document.createTextNode(` (${scope.id}) – ${scope.description}`));
+    scopeList.append(li);
+  }
+  scopeBox.append(scopeList);
+  container.append(scopeBox);
+
+  const chatgptText = `Seeten-Festival MCP einrichten (ChatGPT):
+1. ChatGPT öffnen → Plugins/Apps → „+“ → „Add custom MCP server“ (je nach Plan/Workspace ggf. Developer-Modus nötig).
+2. Name: Seeten-Festival
+3. Endpoint: ${mcp.endpoint}
+4. Authentifizierung: OAuth auswählen. Auf der Anmeldeseite deine Admin-E-Mail eingeben, den 6-stelligen Code aus deiner Mail im Anmeldefenster eingeben und die Berechtigungen prüfen.
+5. Testen: „Fasse die offenen Todos und die Anreise-/Mahlzeiten-Schätzung zusammen.“
+Wichtig: Keine Codes oder Tokens in den Chat kopieren.`;
+  const claudeText = `Seeten-Festival MCP einrichten (Claude):
+1. Claude öffnen → Settings/Customize → Connectors → „Add custom connector“.
+2. Name: Seeten-Festival
+3. Remote MCP server URL: ${mcp.endpoint}
+4. OAuth-Verbindung starten; auf der Anmeldeseite Admin-E-Mail + E-Mail-Code eingeben und die Einwilligung prüfen.
+5. Testen: „Lies die offenen Todos und die Anreise-/Mahlzeiten-Schätzung, ohne personenbezogene Daten.“
+Optional in Claude Code: claude mcp add --transport http seeten-festival ${mcp.endpoint}
+Wichtig: Keine Codes oder Tokens in den Chat kopieren.`;
+  const guides = el("div", "mcp-guides");
+  const addGuide = (title, steps, copyText, docHref, docLabel) => {
+    const block = el("div", "mcp-guide");
+    const head = el("div", "mcp-guide-head");
+    head.append(el("h3", "", title), mcpCopyButton("Anleitung kopieren", copyText));
+    block.append(head);
+    const pre = el("pre", "mcp-pre", copyText);
+    block.append(pre);
+    const link = el("a", "mcp-doc-link", docLabel);
+    link.href = docHref;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    block.append(link);
+    return block;
+  };
+  guides.append(
+    addGuide("ChatGPT", "web", chatgptText, mcp.docs.chatgpt, "Offizielle ChatGPT-Anleitung öffnen ↗"),
+    addGuide("Claude", "desktop", claudeText, mcp.docs.claude, "Offizielle Claude-Anleitung öffnen ↗"),
+  );
+  container.append(guides);
+  container.append(
+    el(
+      "p",
+      "hint",
+      "Hinweis: Custom-MCP-Verfügbarkeit in ChatGPT hängt von Plan und Workspace ab; in Claude von den Connector-Einstellungen deines Kontos. Der Verbindungstest ist erst nach Aktivierung des Servers live möglich. OAuth-Codes werden nur im Anmeldefenster eingegeben.",
+    ),
+  );
+
+  const prompts = el("div", "mcp-prompts");
+  prompts.append(el("h3", "", "Beispiel-Prompts"));
+  const readPrompt = "Fasse die offenen Todos sowie die aggregierte Anreise- und Mahlzeiten-Schätzung zusammen. Keine personenbezogenen Daten ausgeben.";
+  const draftPrompt = "Prüfe Todo-Karte … und schlage eine Änderung mit expectedRevision vor. Ändere sie erst nach meiner ausdrücklichen Bestätigung.";
+  for (const [label, text] of [["Nur lesen", readPrompt], ["Sichere Änderung (Entwurf, Bestätigung nötig)", draftPrompt]]) {
+    const row = el("div", "mcp-prompt-row");
+    row.append(el("span", "mcp-prompt-label", label), el("code", "mcp-prompt-text", text), mcpCopyButton("Prompt kopieren", text));
+    prompts.append(row);
+  }
+  container.append(prompts);
+
+  const grantsBox = el("div", "mcp-grants");
+  grantsBox.append(el("h3", "", "Aktive Verbindungen deines Kontos"));
+  if (!mcp.available) {
+    grantsBox.append(el("p", "hint", "Verbindungen erscheinen hier, sobald der MCP-Server aktiviert ist."));
+  } else if (!(mcp.grants || []).length) {
+    grantsBox.append(el("p", "hint", "Keine aktiven KI-Verbindungen für dieses Konto."));
+  } else {
+    const tableWrap = el("div", "table-wrap");
+    const table = document.createElement("table");
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const label of ["Client", "Ziel", "Berechtigungen", "Status", "Erstellt", ""]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = label;
+      headRow.append(th);
+    }
+    thead.append(headRow);
+    const tbody = document.createElement("tbody");
+    for (const grant of mcp.grants) {
+      const tr = document.createElement("tr");
+      const clientTd = el("td", "", grant.clientName || "Client");
+      const hostTd = el("td", "mono", grant.redirectHost || "–");
+      const scopesTd = el("td", "", (grant.scopes || []).join(", ") || "–");
+      const statusTd = el("td", "", grant.readOnly ? "Nur lesen" : "Lesen & bearbeiten");
+      const createdTd = el("td", "", grant.createdAt ? new Date(grant.createdAt).toLocaleString("de-DE") : "–");
+      const actionTd = document.createElement("td");
+      const revoke = el("button", "btn btn-quiet btn-small todo-danger-text", "Widerrufen");
+      revoke.type = "button";
+      revoke.dataset.mcpRevoke = grant.id;
+      revoke.setAttribute("aria-label", `Verbindung ${grant.clientName || "Client"} widerrufen`);
+      actionTd.append(revoke);
+      tr.append(clientTd, hostTd, scopesTd, statusTd, createdTd, actionTd);
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    tableWrap.append(table);
+    grantsBox.append(tableWrap);
+  }
+  container.append(grantsBox);
 }
 
 function renderPlan(plan) {
@@ -916,8 +1077,9 @@ async function refresh() {
       api("/admin/api/answers"),
       api(`/admin/api/newsletter?audience=${encodeURIComponent($("#newsletter-audience")?.value || "all")}`),
       api("/admin/api/plan"),
+      api("/admin/api/mcp/status"),
     ]);
-    const optionalLabels = ["Antworten", "Newsletter", "Anreiseplan"];
+    const optionalLabels = ["Antworten", "Newsletter", "Anreiseplan", "KI / MCP"];
     const optionalErrors = [];
     const [answersRes, newsletterRes] = optional.map((result, index) => {
       if (result.status === "fulfilled") return result.value;
@@ -929,6 +1091,7 @@ async function refresh() {
     state.me = { email: overview.email, role: overview.role, isOwner: Boolean(overview.isOwner), authMethod: overview.authMethod };
     state.answers = answersRes?.answers || [];
     state.plan = optional[2]?.status === "fulfilled" ? optional[2].value?.plan || null : null;
+    state.mcp = optional[3]?.status === "fulfilled" ? optional[3].value?.mcp || null : null;
     state.newsletter = newsletterRes || { recipientsCount: 0, log: [], mailProvider: overview.mailProvider };
     $("#admin-identity").textContent = overview.email;
     const rolePill = $("#admin-role-pill");
@@ -942,6 +1105,7 @@ async function refresh() {
     $("#side-nav").hidden = false;
     renderStats(overview.stats, overview.mailProvider);
     renderPlan(state.plan);
+    renderMcp(state.mcp);
     renderTrendChart(invitations.invitations);
     renderAudit(overview.audit);
     renderGuests(invitations.invitations);
@@ -1000,6 +1164,23 @@ $$("#guest-filter button").forEach((button) =>
 $("#answers-search")?.addEventListener("input", () => renderAnswers(state.answers));
 $("#answers-filter-status")?.addEventListener("change", () => renderAnswers(state.answers));
 $("#answers-refresh")?.addEventListener("click", () => refresh());
+document.addEventListener("click", async (event) => {
+  const revoke = event.target.closest("[data-mcp-revoke]");
+  if (!revoke) return;
+  if (!confirm("KI-Verbindung wirklich widerrufen? Der Client muss sich danach neu mit Admin-Code anmelden; Cloudflare KV verteilt die Sperre in der Regel innerhalb weniger Sekunden.")) return;
+  revoke.disabled = true;
+  try {
+    await api("/admin/api/mcp/revoke", { method: "POST", body: JSON.stringify({ grantId: revoke.dataset.mcpRevoke }) });
+    const refreshed = await api("/admin/api/mcp/status");
+    state.mcp = refreshed.mcp || null;
+    renderMcp(state.mcp);
+    setMessage("#mcp-message", "Widerruf gespeichert. Cloudflare KV verteilt die Sperre in der Regel innerhalb weniger Sekunden; Adminrechte werden bei jedem Aufruf sofort aus D1 geprüft.", "ok");
+  } catch (error) {
+    revoke.disabled = false;
+    setMessage("#mcp-message", error.message || "Widerrufen fehlgeschlagen.", "error");
+  }
+});
+
 document.addEventListener("click", async (event) => {
   const promote = event.target.closest("[data-promote-admin]");
   if (!promote) return;

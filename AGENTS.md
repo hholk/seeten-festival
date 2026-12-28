@@ -6,7 +6,7 @@
 - Öffentliches Repository: `hholk/seeten-festival`
 - Produktion: `https://seeten-festival.hholk.de`
 - Laufzeit Produktion: **Cloudflare Workers + Static Assets + D1 (EU)** (Free Tier, `wrangler.jsonc`, Einstieg `src/worker.mjs`)
-- Laufzeit Lokal/Tests: Node.js 22 (`server.mjs` mit `src/sqlite-d1.mjs` über `node:sqlite`, ohne externe npm-Abhängigkeiten)
+- Laufzeit Lokal/Tests: Node.js 22 (`server.mjs` mit `src/sqlite-d1.mjs` über `node:sqlite`; MCP nutzt offizielle `@cloudflare/workers-oauth-provider`/`@modelcontextprotocol/server`-Pakete mit lokalem In-Memory-KV)
 - Kernmodule: `src/app.mjs` (Router/API), `src/d1-store.mjs` (D1-Datenschicht), `src/web-security.mjs` (Web Crypto), `src/cf-access-web.mjs` (JWKS RS256), `src/mailer.mjs` (E-Mail-Code-Versand)
 - Seiten: `/` Landingpage (mit Luftbild Remseder Straße 21), `/anmeldung` Gästebereich (E-Mail-Code-Login + Schlafen/Essen-Formular), `/admin` Admin-Leitstand, `/impressum`, `/datenschutz`
 - Tests: `npm run check` und `npm run test:e2e`

@@ -82,24 +82,41 @@ export async function setSetting(db, key, value, nowMs = Date.now()) {
     .run();
 }
 
-export async function getEvent(db) {
-  const stored = (await getSetting(db, "event", {})) || {};
-  const merged = { ...DEFAULT_EVENT, ...stored };
-  merged.days = normalizeDays(stored.days) || [...DEFAULT_EVENT.days];
-  merged.mealTimes = normalizeMealTimes(stored.mealTimes) || { ...DEFAULT_EVENT.mealTimes };
+function normalizeEventStored(stored) {
+  const record = stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  const merged = { ...DEFAULT_EVENT, ...record };
+  merged.days = normalizeDays(record.days) || [...DEFAULT_EVENT.days];
+  merged.mealTimes = normalizeMealTimes(record.mealTimes) || { ...DEFAULT_EVENT.mealTimes };
   delete merged.price;
   delete merged.capacity;
-  return merged;
+  delete merged.revision;
+  const rawRevision = Number(record.revision);
+  const revision = Number.isSafeInteger(rawRevision) && rawRevision >= 1 ? rawRevision : 1;
+  return { event: merged, revision };
 }
 
-export async function saveEvent(db, patch, nowMs = Date.now()) {
-  const current = await getEvent(db);
+// Liest Event-Inhalt und Revision aus genau derselben settings-Zeile (ein Snapshot).
+async function readEventSnapshot(db) {
+  const stored = (await getSetting(db, "event", null)) ?? {};
+  const { event, revision } = normalizeEventStored(stored);
+  return { event, revision, exists: stored !== null && stored !== undefined && Object.keys(stored).length > 0 };
+}
+
+export async function getEvent(db) {
+  return (await readEventSnapshot(db)).event;
+}
+
+export async function getEventRevision(db) {
+  return (await readEventSnapshot(db)).revision;
+}
+
+function buildNextEvent(current, patch) {
   const pick = (key, maxLength) => {
     if (patch[key] === undefined) return current[key];
     const value = sanitizeText(patch[key], maxLength);
     return value || current[key];
   };
-  const next = {
+  return {
     name: pick("name", 80),
     claim: pick("claim", 120),
     description: pick("description", 600),
@@ -114,8 +131,73 @@ export async function saveEvent(db, patch, nowMs = Date.now()) {
     privateInfo: String(patch.privateInfo ?? current.privateInfo ?? "").slice(0, 4000),
     contactEmail: normalizeEmail(patch.contactEmail ?? current.contactEmail),
   };
-  await setSetting(db, "event", next, nowMs);
-  return next;
+}
+
+async function writeEventCas(db, nextEvent, nextRevision, expectedRevision, nowMs) {
+  const result = await db
+    .prepare(
+      `INSERT INTO settings (key, value, updated_at)
+       SELECT 'event', ?, ?
+       WHERE ? = 1 OR EXISTS (SELECT 1 FROM settings WHERE key = 'event')
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+       WHERE COALESCE(json_extract(settings.value, '$.revision'), 1) = ?`,
+    )
+    .bind(JSON.stringify({ ...nextEvent, revision: nextRevision }), nowIso(nowMs), expectedRevision, expectedRevision)
+    .run();
+  return Number(result?.meta?.changes || 0) === 1;
+}
+
+// Atomarer CAS für Event-Änderungen: erwartete Revision wird in derselben
+// SQL-Anweisung geprüft, die schreibt; parallele Änderungen können nicht clobbern.
+export async function updateEventCas(db, patch, expectedRevision, nowMs = Date.now()) {
+  const expected = Number(expectedRevision);
+  if (!Number.isSafeInteger(expected) || expected < 1) {
+    return { ok: false, conflict: false, error: "Ungültige Revision." };
+  }
+  const snapshot = await readEventSnapshot(db);
+  if (snapshot.revision !== expected) {
+    return { ok: false, conflict: true, currentRevision: snapshot.revision, current: snapshot.event };
+  }
+  const next = buildNextEvent(snapshot.event, patch);
+  const nextRevision = snapshot.revision + 1;
+  const written = await writeEventCas(db, next, nextRevision, expected, nowMs);
+  if (!written) {
+    const latest = await readEventSnapshot(db);
+    return { ok: false, conflict: true, currentRevision: latest.revision, current: latest.event };
+  }
+  return { ok: true, event: next, revision: nextRevision };
+}
+
+// Web-Teilupdates: bei CAS-Konflikt wird der Patch auf den frischen Snapshot
+// erneut angewendet (bounded retries), damit unabhängige Felder nicht verloren gehen.
+export async function saveEventCas(db, patch, nowMs = Date.now(), { maxAttempts = 3 } = {}) {
+  const attempts = Math.max(1, Math.min(5, Number(maxAttempts) || 3));
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const snapshot = await readEventSnapshot(db);
+    const next = buildNextEvent(snapshot.event, patch);
+    const nextRevision = snapshot.revision + 1;
+    const written = await writeEventCas(db, next, nextRevision, snapshot.revision, nowMs);
+    if (written) return { ok: true, event: next, revision: nextRevision, attempts: attempt };
+  }
+  const latest = await readEventSnapshot(db);
+  return {
+    ok: false,
+    conflict: true,
+    error: "Festivaldaten wurden zwischenzeitlich geändert. Bitte erneut versuchen.",
+    current: latest.event,
+    currentRevision: latest.revision,
+  };
+}
+
+export async function saveEvent(db, patch, nowMs = Date.now()) {
+  const result = await saveEventCas(db, patch, nowMs);
+  if (!result.ok) {
+    const error = new Error(result.error);
+    error.conflict = true;
+    error.event = result.current;
+    throw error;
+  }
+  return result.event;
 }
 
 export async function ensureOwner(db, email, nowMs = Date.now()) {
@@ -269,41 +351,55 @@ export async function deleteInvitation(db, id) {
   await db.prepare("DELETE FROM invitations WHERE id = ?").bind(id).run();
 }
 
-export async function createLoginCode(db, { email, codeHash, expiresAt }, nowMs = Date.now()) {
+const LOGIN_CODE_PURPOSES = new Set(["guest", "mcp_admin"]);
+
+function normalizeLoginCodePurpose(purpose) {
+  return LOGIN_CODE_PURPOSES.has(purpose) ? purpose : "guest";
+}
+
+export async function createLoginCode(db, { email, codeHash, expiresAt, purpose = "guest" }, nowMs = Date.now()) {
   const normalized = normalizeEmail(email);
+  const codePurpose = normalizeLoginCodePurpose(purpose);
   const now = nowIso(nowMs);
   const id = crypto.randomUUID();
-  // Atomar in einer D1-Batch-Transaktion: alte Codes aufräumen, übrige
-  // entwerten und den neuen Code anlegen, damit parallele Anfragen niemals
-  // zwei gleichzeitig aktive Codes hinterlassen.
+  // Atomar in einer D1-Batch-Transaktion: alte Codes desselben Zwecks aufräumen,
+  // übrige desselben Zwecks entwerten und den neuen Code anlegen. Codes für
+  // andere Zwecke (Gast vs. Admin-MCP) bleiben unberührt und sind nicht nutzbar.
   await runStatements(db, [
     db
-      .prepare("DELETE FROM login_codes WHERE email = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)")
-      .bind(normalized, now),
-    db.prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND consumed_at IS NULL").bind(now, normalized),
+      .prepare("DELETE FROM login_codes WHERE email = ? AND purpose = ? AND (expires_at <= ? OR consumed_at IS NOT NULL)")
+      .bind(normalized, codePurpose, now),
     db
-      .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at) VALUES (?, ?, ?, ?, NULL, ?)")
-      .bind(id, normalized, codeHash, expiresAt, now),
+      .prepare("UPDATE login_codes SET consumed_at = ? WHERE email = ? AND purpose = ? AND consumed_at IS NULL")
+      .bind(now, normalized, codePurpose),
+    db
+      .prepare("INSERT INTO login_codes (id, email, code_hash, expires_at, consumed_at, created_at, purpose) VALUES (?, ?, ?, ?, NULL, ?, ?)")
+      .bind(id, normalized, codeHash, expiresAt, now, codePurpose),
   ]);
   return id;
 }
 
-export async function findActiveLoginCodes(db, email, nowMs = Date.now()) {
+export async function findActiveLoginCodes(db, email, nowMs = Date.now(), purpose = "guest") {
   const normalized = normalizeEmail(email);
+  const codePurpose = normalizeLoginCodePurpose(purpose);
   const now = nowIso(nowMs);
   const { results } = await db
     .prepare(
-      "SELECT id, email, code_hash, expires_at FROM login_codes WHERE email = ? AND consumed_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 5",
+      "SELECT id, email, code_hash, expires_at, purpose FROM login_codes WHERE email = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ? ORDER BY created_at DESC LIMIT 5",
     )
-    .bind(normalized, now)
+    .bind(normalized, codePurpose, now)
     .all();
   return results || [];
 }
 
-export async function consumeLoginCode(db, id, nowMs = Date.now()) {
+export async function consumeLoginCode(db, id, nowMs = Date.now(), purpose = "guest") {
+  const codePurpose = normalizeLoginCodePurpose(purpose);
+  const now = nowIso(nowMs);
   const result = await db
-    .prepare("UPDATE login_codes SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL")
-    .bind(nowIso(nowMs), id)
+    .prepare(
+      "UPDATE login_codes SET consumed_at = ? WHERE id = ? AND purpose = ? AND consumed_at IS NULL AND expires_at > ?",
+    )
+    .bind(now, id, codePurpose, now)
     .run();
   return Boolean(result?.meta?.changes === 1);
 }
@@ -449,6 +545,30 @@ export async function getContentBlocks(db) {
     .prepare("SELECT content_key, value_html, updated_by, updated_at FROM content_blocks ORDER BY content_key")
     .all();
   return results || [];
+}
+
+// Atomarer CAS für einen Inhaltsbaustein gegen die öffentliche Revision.
+// Der AFTER-UPDATE-Trigger erhöht public_revision nur bei tatsächlicher Änderung;
+// bei abweichender Revision schreibt die Anweisung 0 Zeilen (kein Clobber).
+export async function updateContentBlockCas(db, key, html, expectedRevision, actorEmail, nowMs = Date.now()) {
+  const expected = String(expectedRevision ?? "");
+  if (!/^\d+$/.test(expected)) return { ok: false, conflict: false, error: "Ungültige Revision." };
+  const now = nowIso(nowMs);
+  const result = await db
+    .prepare(
+      `INSERT INTO content_blocks (content_key, value_html, updated_by, updated_at)
+       SELECT ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM public_revision WHERE id = 1 AND CAST(revision AS TEXT) = ?)
+       ON CONFLICT(content_key) DO UPDATE SET
+         value_html = excluded.value_html, updated_by = excluded.updated_by, updated_at = excluded.updated_at
+       WHERE EXISTS (SELECT 1 FROM public_revision WHERE id = 1 AND CAST(revision AS TEXT) = ?)`,
+    )
+    .bind(key, html, normalizeEmail(actorEmail), now, expected, expected)
+    .run();
+  if (Number(result?.meta?.changes || 0) !== 1) {
+    return { ok: false, conflict: true, currentRevision: await getPublicRevision(db), error: "Öffentliche Inhalte wurden zwischenzeitlich geändert." };
+  }
+  return { ok: true, content: html, revision: await getPublicRevision(db) };
 }
 
 export async function saveContentBlocks(db, updates, actorEmail, nowMs = Date.now()) {
@@ -602,6 +722,23 @@ export async function listAnswers(db) {
     createdAt: row.registration_created_at || null,
     updatedAt: row.registration_updated_at || null,
   }));
+}
+
+// Nicht-personenbezogene Registrierungsstatus für sichere Admin-/MCP-Auswertung.
+export async function listRegistrationStatuses(db) {
+  const { results } = await db
+    .prepare(
+      `SELECT r.invitation_id, r.attendance, r.guests_count, r.adults, r.children,
+              r.arrival_day, r.arrival_slot, r.departure_day, r.departure_slot,
+              r.arrival, r.departure, r.updated_at, r.revision,
+              i.revoked_at, i.expires_at, i.newsletter,
+              CASE WHEN TRIM(r.notes) <> '' THEN 1 ELSE 0 END AS has_notes,
+              CASE WHEN TRIM(r.food_notes) <> '' THEN 1 ELSE 0 END AS has_food_notes
+       FROM registrations r JOIN invitations i ON i.id = r.invitation_id
+       ORDER BY r.updated_at DESC`
+    )
+    .all();
+  return results || [];
 }
 
 // Nur aggregierte Auswertung: keine E-Mails/Namen für die Anreise-/Mahlzeitenplanung.
@@ -898,7 +1035,7 @@ function normalizeTodoInput(patch, current = null) {
   };
 }
 
-export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
+export async function createTodo(db, patch, actorEmail, nowMs = Date.now(), idempotency = null) {
   const normalized = normalizeTodoInput(patch);
   if (!normalized.ok) return normalized;
   const listId = normalized.todo.status;
@@ -921,7 +1058,17 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
 
   // Atomarer Batch: Karte einfügen, Reihenfolge set-basiert über json_each
   // schreiben, Checkliste anlegen und Positionen deterministisch normalisieren.
-  const statements = [
+  const statements = [];
+  if (idempotency) {
+    statements.push(
+      db
+        .prepare(
+          "INSERT INTO mcp_idempotency (actor, key_hash, tool, target_id, intent_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(idempotency.actor, idempotency.keyHash, idempotency.tool, id, idempotency.intentHash, now),
+    );
+  }
+  statements.push(
     db
       .prepare(
         `INSERT INTO todos (id, title, assignee, due_date, status, details, priority, labels, position, revision, created_by, created_at, updated_at)
@@ -941,6 +1088,8 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
         now,
         now,
       ),
+  );
+  statements.push(
     db
       .prepare(
         `UPDATE todos
@@ -954,7 +1103,7 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
       )
       .bind(JSON.stringify(finalOrder), listId, JSON.stringify(finalOrder), JSON.stringify(finalOrder)),
     normalizeTodosStatement(db, listId),
-  ];
+  );
   checklist.items.forEach((item, index) => {
     statements.push(
       db
@@ -968,8 +1117,12 @@ export async function createTodo(db, patch, actorEmail, nowMs = Date.now()) {
   try {
     await runStatements(db, statements);
   } catch (error) {
-    if (String(error?.message || "").includes("todo_list_missing")) {
+    const message = String(error?.message || "");
+    if (message.includes("todo_list_missing")) {
       return { ok: false, error: "Liste nicht gefunden." };
+    }
+    if (idempotency && /mcp_idempotency|UNIQUE constraint failed|PRIMARY KEY/i.test(message)) {
+      return { ok: false, idempotencyConflict: true, error: "Idempotenzschlüssel bereits verwendet." };
     }
     throw error;
   }
@@ -1157,7 +1310,7 @@ export async function deleteTodo(db, id) {
 // Todo-Listen
 // ---------------------------------------------------------------------------
 
-export async function createTodoList(db, patch, nowMs = Date.now()) {
+export async function createTodoList(db, patch, nowMs = Date.now(), idempotency = null) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
     return { ok: false, error: "Ungültige Listendaten." };
   }
@@ -1179,7 +1332,17 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
   const activeOrder = activeLists.map((list) => list.id);
   activeOrder.splice(position, 0, id);
   const order = [...activeOrder, ...allLists.filter((list) => list.archived_at).map((list) => list.id)];
-  await runStatements(db, [
+  const statements = [];
+  if (idempotency) {
+    statements.push(
+      db
+        .prepare(
+          "INSERT INTO mcp_idempotency (actor, key_hash, tool, target_id, intent_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(idempotency.actor, idempotency.keyHash, idempotency.tool, id, idempotency.intentHash, now),
+    );
+  }
+  statements.push(
     db
       .prepare("INSERT INTO todo_lists (id, title, position, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)")
       .bind(id, title, position, now, now),
@@ -1196,7 +1359,16 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
       )
       .bind(JSON.stringify(order), JSON.stringify(order), JSON.stringify(order)),
     normalizeListsStatement(db),
-  ]);
+  );
+  try {
+    await runStatements(db, statements);
+  } catch (error) {
+    const message = String(error?.message || "");
+    if (idempotency && /mcp_idempotency|UNIQUE constraint failed|PRIMARY KEY/i.test(message)) {
+      return { ok: false, idempotencyConflict: true, error: "Idempotenzschlüssel bereits verwendet." };
+    }
+    throw error;
+  }
   return { ok: true, list: (await listTodoLists(db)).find((list) => list.id === id) };
 }
 
