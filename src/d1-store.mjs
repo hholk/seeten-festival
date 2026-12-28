@@ -759,10 +759,16 @@ async function checklistByTodo(db, todoIds) {
 export async function listTodoLists(db) {
   const { results } = await db
     .prepare(
-      "SELECT id, title, position, revision, created_at, updated_at FROM todo_lists ORDER BY position ASC, created_at ASC, id ASC",
+      "SELECT id, title, position, revision, archived_at, archived_from_position, created_at, updated_at FROM todo_lists ORDER BY position ASC, created_at ASC, id ASC",
     )
     .all();
-  return (results || []).map((row) => ({ ...row, position: Number(row.position || 0), revision: Number(row.revision || 1) }));
+  return (results || []).map((row) => ({
+    ...row,
+    position: Number(row.position || 0),
+    revision: Number(row.revision || 1),
+    archived_at: row.archived_at || null,
+    archived_from_position: row.archived_from_position === null || row.archived_from_position === undefined ? null : Number(row.archived_from_position),
+  }));
 }
 
 export async function listTodos(db) {
@@ -791,7 +797,7 @@ export async function findTodoById(db, id) {
 }
 
 async function listExists(db, id) {
-  return Boolean(await db.prepare("SELECT 1 FROM todo_lists WHERE id = ?").bind(id).first());
+  return Boolean(await db.prepare("SELECT 1 FROM todo_lists WHERE id = ? AND archived_at IS NULL").bind(id).first());
 }
 
 function normalizeTodoInput(patch, current = null) {
@@ -1104,20 +1110,22 @@ export async function createTodoList(db, patch, nowMs = Date.now()) {
   }
   const title = sanitizeText(patch.title, 60);
   if (!title) return { ok: false, error: "Listenname fehlt." };
-  const existing = await listTodoLists(db);
-  if (existing.length >= TODO_MAX_LISTS) return { ok: false, error: "Zu viele Listen." };
+  const allLists = await listTodoLists(db);
+  const activeLists = allLists.filter((list) => !list.archived_at);
+  if (activeLists.length >= TODO_MAX_LISTS) return { ok: false, error: "Zu viele Listen." };
   const id = `list-${crypto.randomUUID()}`;
   const now = nowIso(nowMs);
-  let position = existing.length;
+  let position = activeLists.length;
   if (patch.position !== undefined) {
     const parsed = Number(patch.position);
     if (!Number.isInteger(parsed) || parsed < 0 || parsed > TODO_MAX_LISTS) {
       return { ok: false, error: "Ungültige Listenposition." };
     }
-    position = Math.min(parsed, existing.length);
+    position = Math.min(parsed, activeLists.length);
   }
-  const order = existing.map((list) => list.id);
-  order.splice(position, 0, id);
+  const activeOrder = activeLists.map((list) => list.id);
+  activeOrder.splice(position, 0, id);
+  const order = [...activeOrder, ...allLists.filter((list) => list.archived_at).map((list) => list.id)];
   await runStatements(db, [
     db
       .prepare("INSERT INTO todo_lists (id, title, position, revision, created_at, updated_at) VALUES (?, ?, ?, 1, ?, ?)")
@@ -1146,39 +1154,70 @@ export async function updateTodoList(db, id, patch, nowMs = Date.now()) {
   const lists = await listTodoLists(db);
   const current = lists.find((list) => list.id === id);
   if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  const now = nowIso(nowMs);
+
   let title = current.title;
   if (patch.title !== undefined) {
     title = sanitizeText(patch.title, 60);
     if (!title) return { ok: false, error: "Listenname fehlt." };
   }
-  let position = current.position;
-  let reorder = false;
+
+  const currentActiveIndex = lists.filter((list) => !list.archived_at).findIndex((list) => list.id === id);
+  let archivedAt = current.archived_at;
+  let archivedFromPosition = current.archived_from_position ?? null;
+  if (patch.archived !== undefined) {
+    const wantArchived = patch.archived === true || patch.archived === 1 || patch.archived === "1";
+    if (wantArchived && !archivedAt) {
+      const otherActive = lists.filter((list) => list.id !== id && !list.archived_at);
+      if (!otherActive.length) return { ok: false, error: "Mindestens eine Liste muss aktiv bleiben." };
+      archivedAt = now;
+      archivedFromPosition = Math.max(0, currentActiveIndex);
+    } else if (!wantArchived) {
+      archivedAt = null;
+    }
+  }
+
+  const activeOthers = lists.filter((list) => list.id !== id && !list.archived_at).map((list) => list.id);
+  const archivedOthers = lists.filter((list) => list.id !== id && list.archived_at).map((list) => list.id);
+  let requestedPosition = null;
   if (patch.position !== undefined) {
     const parsed = Number(patch.position);
-    if (!Number.isInteger(parsed) || parsed < 0 || parsed >= lists.length) {
+    const limit = archivedAt ? archivedOthers.length : activeOthers.length;
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > limit) {
       return { ok: false, error: "Ungültige Listenposition." };
     }
-    position = parsed;
-    reorder = position !== current.position;
+    requestedPosition = parsed;
   }
+  let order;
+  if (!archivedAt) {
+    const restoredIndex = Number.isInteger(archivedFromPosition) ? archivedFromPosition : Math.max(0, currentActiveIndex);
+    const fallbackIndex = archivedAt !== null || archivedFromPosition !== null ? restoredIndex : Math.max(0, currentActiveIndex);
+    const targetIndex = requestedPosition === null ? Math.min(Math.max(0, fallbackIndex), activeOthers.length) : requestedPosition;
+    activeOthers.splice(targetIndex, 0, id);
+    order = [...activeOthers, ...archivedOthers];
+  } else {
+    const targetIndex = requestedPosition === null ? archivedOthers.length : requestedPosition;
+    archivedOthers.splice(targetIndex, 0, id);
+    order = [...activeOthers, ...archivedOthers];
+  }
+  const position = order.indexOf(id);
+  const reorder = lists.some((list) => list.position !== order.indexOf(list.id));
+
   const expectedRevision = patch.expectedRevision ?? patch.revision ?? current.revision;
   if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) {
     return { ok: false, error: "Ungültige Revision." };
   }
-  const now = nowIso(nowMs);
   const token = crypto.randomUUID();
   const statements = [
     db
       .prepare(
         `UPDATE todo_lists
-         SET title = ?, position = ?, revision = revision + 1, mutation_token = ?, updated_at = ?
+         SET title = ?, position = ?, archived_at = ?, archived_from_position = ?, revision = revision + 1, mutation_token = ?, updated_at = ?
          WHERE id = ? AND revision = ?`,
       )
-      .bind(title, position, token, now, id, expectedRevision),
+      .bind(title, position, archivedAt, archivedFromPosition, token, now, id, expectedRevision),
   ];
   if (reorder) {
-    const order = lists.map((list) => list.id).filter((listId) => listId !== id);
-    order.splice(position, 0, id);
     statements.push(
       db
         .prepare(
@@ -1199,12 +1238,12 @@ export async function updateTodoList(db, id, patch, nowMs = Date.now()) {
   statements.push(db.prepare("UPDATE todo_lists SET mutation_token = NULL WHERE id = ? AND mutation_token = ?").bind(id, token));
   const results = await runStatements(db, statements);
   if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
-    const current = (await listTodoLists(db)).find((list) => list.id === id) || null;
-    if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+    const fresh = (await listTodoLists(db)).find((list) => list.id === id) || null;
+    if (!fresh) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
     return {
       ok: false,
       conflict: true,
-      list: current,
+      list: fresh,
       error: "Liste wurde zwischenzeitlich geändert. Bitte neu laden.",
     };
   }
@@ -1215,11 +1254,16 @@ export async function deleteTodoList(db, id, nowMs = Date.now()) {
   const lists = await listTodoLists(db);
   const current = lists.find((list) => list.id === id);
   if (!current) return { ok: false, notFound: true, error: "Liste nicht gefunden." };
+  const activeLists = lists.filter((list) => !list.archived_at);
+  if (!current.archived_at && activeLists.length <= 1) {
+    return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
+  }
   if (lists.length <= 1) return { ok: false, error: "Mindestens eine Liste muss bestehen bleiben." };
   const now = nowIso(nowMs);
   // Ziel wird innerhalb des Batches live gewählt; Trigger erzwingen zusätzlich,
   // dass weder Karten in gelöschten Listen noch eine leere Listenmenge entstehen.
-  const targetSubquery = "(SELECT id FROM todo_lists WHERE id != ? ORDER BY position ASC, created_at ASC, id ASC LIMIT 1)";
+  const targetSubquery =
+    "(SELECT id FROM todo_lists WHERE id != ? AND archived_at IS NULL ORDER BY position ASC, created_at ASC, id ASC LIMIT 1)";
   let results;
   try {
     results = await runStatements(db, [
@@ -1258,7 +1302,7 @@ export async function deleteTodoList(db, id, nowMs = Date.now()) {
     return { ok: false, notFound: true, error: "Liste nicht gefunden." };
   }
   const remaining = await listTodoLists(db);
-  return { ok: true, movedCards, targetListId: remaining[0]?.id ?? null };
+  return { ok: true, movedCards, targetListId: (remaining.find((list) => !list.archived_at) || remaining[0])?.id ?? null };
 }
 
 export async function getStats(db) {

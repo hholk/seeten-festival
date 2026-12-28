@@ -269,11 +269,13 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
     await listQuickAdd.fill("Licht hängen");
     await listQuickAdd.press("Enter");
     await panel.waitForSelector('.todo-card:has-text("Licht hängen")');
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="list-menu"]`).click();
     await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="rename-list"]`).click();
     await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-list-rename-form input`).fill("Technik");
     await panel.locator(`.todo-list[data-list-id="${newListId}"] .todo-list-rename-form button`).click();
     await panel.waitForSelector('.todo-list:has-text("Technik")');
     panel.once("dialog", (dialog) => dialog.accept());
+    await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="list-menu"]`).click();
     await panel.locator(`.todo-list[data-list-id="${newListId}"] [data-todo-action="delete-list"]`).click();
     await panel.waitForFunction((id) => !document.querySelector(`.todo-list[data-list-id="${id}"]`), newListId);
     assert.equal(await panel.locator('.todo-list[data-list-id="open"] .todo-card:has-text("Licht hängen")').count(), 1);
@@ -318,7 +320,7 @@ test("Browser: Landingpage mit Luftbild, E-Mail-Code-Anmeldung, Admin-Übersicht
       scroll: document.documentElement.scrollWidth,
     }));
     assert.equal(dimensions.scroll, dimensions.viewport);
-    const boardScrollable = await panel.locator("#todo-board").evaluate((node) => ({
+    const boardScrollable = await panel.locator("#todo-board-wrap").evaluate((node) => ({
       clientWidth: node.clientWidth,
       scrollWidth: node.scrollWidth,
     }));
@@ -695,7 +697,7 @@ test("Browser D: Offline-Fehler, Keyboard-Todo-Move, Dialog-Fokus, Mobile/A11y",
     await panel.waitForFunction(() =>
       document.querySelector('.todo-list[data-list-id="doing"] .todo-card')?.textContent.includes("Tastatur A"),
     );
-    assert.match(await panel.locator("#todo-message").textContent(), /verschoben nach „In Arbeit“/);
+    await panel.waitForFunction(() => document.querySelector("#todo-message")?.textContent.includes("verschoben nach „In Arbeit“"));
     assert.equal(
       await panel.evaluate(() => document.activeElement?.classList.contains("todo-card") && document.activeElement.textContent.includes("Tastatur A")),
       true,

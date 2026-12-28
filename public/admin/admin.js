@@ -72,6 +72,7 @@ function showPane(name) {
   $$(".admin-pane").forEach((pane) => {
     pane.hidden = pane.id !== `pane-${name}`;
   });
+  document.body.classList.toggle("is-todos-view", name === "todos");
 }
 
 function setMessage(selector, message, type = "ok") {

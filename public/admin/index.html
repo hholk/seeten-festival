@@ -380,23 +380,29 @@
 
         <section class="admin-pane" id="pane-todos" hidden>
           <section class="todo-board-section" aria-label="Todo-Board">
-            <div class="todo-toolbar">
+            <div class="todo-toolbar" id="todo-toolbar" role="toolbar" aria-label="Board-Werkzeuge">
               <div class="todo-filter-field todo-search-field">
                 <label class="todo-filter-label" for="todo-search">Suche</label>
                 <input type="search" id="todo-search" placeholder="Titel, Beschreibung, Person …" autocomplete="off" />
               </div>
-              <div class="todo-filter-field">
+              <div class="todo-filter-field todo-assignee-field">
                 <label class="todo-filter-label" for="todo-filter-assignee">Zuständig</label>
                 <select id="todo-filter-assignee">
                   <option value="">Alle Zuständigen</option>
                 </select>
               </div>
+              <div class="todo-active-filters" id="todo-active-filters" hidden></div>
+              <button type="button" class="btn btn-quiet btn-small todo-clear-filters" id="todo-clear-filters" data-todo-action="clear-filters" hidden>Filter zurücksetzen</button>
+              <button type="button" class="btn btn-outline btn-small todo-archive-toggle" id="todo-archive-toggle" data-todo-action="archive-toggle" hidden></button>
             </div>
             <p class="alert" id="todo-message" role="status" hidden></p>
-            <p class="hint" id="todo-keyboard-hint">Tastatur: Karte fokussieren, Pfeiltasten verschieben innerhalb/zwischen Listen, Enter öffnet die Details.</p>
-            <div class="todo-board-wrap" id="todo-board-wrap">
+            <p class="sr-only" id="todo-keyboard-hint">Tastatur: Karte fokussieren, Pfeiltasten verschieben innerhalb/zwischen Listen, Enter öffnet die Details.</p>
+            <p class="sr-only" id="todo-announcer" aria-live="polite" aria-atomic="true"></p>
+            <div class="todo-list-nav" id="todo-list-nav" aria-label="Listen auswählen"></div>
+            <div class="todo-board-wrap" id="todo-board-wrap" tabindex="0" role="region" aria-label="Todo-Board, horizontal scrollbar">
               <div class="todo-board" id="todo-board" aria-label="Todo-Listen" aria-describedby="todo-keyboard-hint"></div>
             </div>
+            <section class="todo-archive-panel" id="todo-archive-panel" aria-label="Archivierte Listen" hidden></section>
           </section>
         </section>
 
@@ -529,7 +535,7 @@
           </div>
         </fieldset>
         <fieldset class="todo-dialog-section">
-          <legend>Checkliste</legend>
+          <legend>Checkliste <span class="todo-dialog-progress" id="todo-dialog-progress"></span></legend>
           <ul class="todo-checklist-list" id="todo-checklist-list"></ul>
           <div id="todo-checklist-add-form" class="todo-checklist-add">
             <input name="checklist_text" type="text" maxlength="200" placeholder="Neuer Punkt …" autocomplete="off" aria-label="Neuer Checklisten-Punkt" />

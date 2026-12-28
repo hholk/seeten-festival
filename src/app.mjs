@@ -751,10 +751,16 @@ export async function handleApiRequest(request, env, options = {}) {
 
     // Todos (Trello-ähnliches Board)
     if (method === "GET" && pathname === "/admin/api/todos") {
-      const [lists, todos] = await Promise.all([listTodoLists(db), listTodos(db)]);
+      const [allLists, allTodos] = await Promise.all([listTodoLists(db), listTodos(db)]);
+      const lists = allLists.filter((list) => !list.archived_at);
+      const activeIds = new Set(lists.map((list) => list.id));
+      const archivedLists = allLists
+        .filter((list) => list.archived_at)
+        .map((list) => ({ ...list, cardCount: allTodos.filter((todo) => todo.status === list.id).length }));
       return jsonResponse(200, {
         lists,
-        todos,
+        archivedLists,
+        todos: allTodos.filter((todo) => activeIds.has(todo.status)),
         labels: TODO_LABELS,
         priorities: TODO_PRIORITIES,
       });
@@ -820,7 +826,13 @@ export async function handleApiRequest(request, env, options = {}) {
         }
         return jsonResponse(result.notFound ? 404 : 400, { error: result.error });
       }
-      await logAudit(db, actor, "todo_list_updated", result.list.id, nowMs);
+      const auditAction =
+        body.archived === true || body.archived === 1 || body.archived === "1"
+          ? "todo_list_archived"
+          : body.archived === false || body.archived === 0 || body.archived === "0"
+            ? "todo_list_restored"
+            : "todo_list_updated";
+      await logAudit(db, actor, auditAction, result.list.id, nowMs);
       return jsonResponse(200, { ok: true, list: result.list });
     }
     if (todoListMatch && method === "DELETE") {
