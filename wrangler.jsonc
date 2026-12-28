@@ -8,6 +8,12 @@
     "directory": "./public",
     "binding": "ASSETS"
   },
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      "id": "d701ee7286c5450d972ed73a2857f017"
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
